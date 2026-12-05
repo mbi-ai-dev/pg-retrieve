@@ -163,8 +163,9 @@ can validate every batch against the collection's embedding fingerprint and chun
 version before anything lands. The cost is small: the slow part of a bulk load is
 embedding, not insertion.
 
-- **Embedding worker.** The ingest CLI on a GPU host (a T4 on ml.cern.ch) reads the
-  Markdown, chunks it with the shared chunker library, embeds through a self-hosted
+- **Embedding worker.** The worker command (`pg-retrieve fill`, 10.4) on a GPU host
+  (a T4 on ml.cern.ch) reads the stored documents from the service, chunks them with
+  the shared chunker library, embeds through a self-hosted
   OpenAI-compatible server (vLLM, 14.3) next to it, and posts batches of chunks with their vectors to
   `POST /collections/{name}/indexes/{index}/chunks`. Each batch states the document id,
   the document `version` (the SHA-256 of its text, 9.2), the chunker version and the
@@ -888,7 +889,8 @@ needs `read`.
    for models only a GPU host runs. Either way, documents written later are filled as
    for every index (10.2). Lexical search in the index works for a document before its
    vectors arrive.
-3. `GET /collections/{name}/indexes/{index}` reports the counts per state (10.3).
+3. `GET /collections/{name}/indexes/{index}` reports the counts per state (10.3) and,
+   for a worker, the stored model entry (10.4).
    `PUT /collections/{name}/indexes/{index}/status` with `{"status": "ready"}` marks it
    ready when the admin is satisfied; the server does not require every document to be
    complete.
@@ -2264,6 +2266,55 @@ Rules:
   the index's model (10.3), which then embeds them through the queue; otherwise it is
   rejected (422), because nothing would ever complete them.
 
+**The worker command (decided 2026-12-05, when building the GPU worker).** `pg-retrieve
+fill <collection> <index>` is the embedding worker of 1.6: an API client that fills one
+index with vectors made by a model server next to it, usually vLLM on a GPU host (14.3).
+
+- **Text from the service.** The worker reads each document's stored text with
+  `GET /collections/{c}/documents/{doc_id}`, not from files. One command thus serves a
+  bulk load (run `pg-retrieve ingest` or a deployment package's chain first, which
+  stores the documents and indexes them lexically) and a re-embedding (a new index with
+  `fill: "none"` over documents already stored), and it chunks exactly the text, title
+  and `version` the server holds. The cost is one read per document, about 230 MB for
+  DELPHI.
+- **What to fill.** `GET /collections/{c}/indexes/{index}/documents?state=pending,lexical`
+  (`read`) lists the documents of the index in a given state, in `doc_id` order and
+  paged like the document list (10.2), each with `doc_id`, the current `version`,
+  `state`, `queued` and `n_chunks`. The worker fills every `pending` and `lexical`
+  document of the index. `failed` ones are left to `:retry` (10.3); a row the server
+  is working on (`queued`) is filled too, which is harmless because posted vectors and
+  the queue's vectors go to chunks without one and a stored vector is kept (10.4).
+- **The model entry from the index.** `GET /collections/{c}/indexes/{index}` returns
+  under `embedding.entry` the model entry the index stored (3.5), without `backend` and
+  `endpoint`, which are the service's own. The worker takes the prefixes,
+  `normalise`, `dimension` and `batch_size` from it, recomputes the fingerprint and
+  stops if it differs from the index's. It has no model configuration of its own: only
+  the server's URL (`--embed-url` or `PG_RETRIEVE_EMBED_URL`), an optional key
+  (`PG_RETRIEVE_EMBED_KEY`), and the name the server knows the model by
+  (`--embed-model`, default the entry's `model`). A lexical-only index is refused (2):
+  there is nothing to embed.
+- **Checks before work.** The worker stops before sending anything (exit 2) when the
+  `chunker_version` its own chunker computes from the index's options differs from the
+  index's (the client package differs from the service's: install the service's
+  version), and (exit 1) when the model server does not list the model, cannot be
+  reached or returns vectors of another dimension. The compatibility check of 14.3
+  is a separate step; the worker does not run it.
+- **Per document.** Chunk with the shared chunker, embed the chunks with the context
+  line of 12.8 in batches of the entry's `batch_size`, normalise when `normalise` is
+  true (the same client code as the service, 14.3), and post them with their vectors in
+  batches of at most `--batch` chunks (default 256, 1.6), all stating `n_chunks`. A
+  `version_mismatch` (409) means the document changed meanwhile; it is reported and
+  left to the next run. Documents go `--jobs` at a time (default 4); model requests in
+  flight are at most `--concurrency` (default 8).
+- **Options.** `--limit N` fills at most N documents, for a trial run on a new GPU;
+  `--dry-run` only lists what would be filled. URL and token as for `ingest` (10.7).
+- **Output and exit.** One line per filled or failed document on stderr, a summary on
+  stdout. Exit 0 when all succeeded, 1 when any document failed, 2 for usage, settings
+  or the checks above. Nothing is retried within a run; the next run picks up what is
+  still `pending` or `lexical`.
+- **Not built yet:** the `semantic` chunker's `embed` callback (12.5.3), and counting
+  truncated chunks from the worker (12.8).
+
 ### 10.5 Synchronising a collection
 
 - `POST /collections/{c}/diff` takes a manifest, a list of `{doc_id, version,
@@ -2463,6 +2514,7 @@ owns the text of a document, and metadata comes from the same job or through it.
 | | `PUT`, `DELETE /collections/{c}/documents/{doc_id}` (10.2) | write |
 | | `POST /collections/{c}/documents:delete`, `POST /collections/{c}/diff` (10.5) | write |
 | Chunks | `POST /collections/{c}/indexes/{index}/chunks` (10.4), `POST /collections/{c}/indexes/{index}:retry` (10.3) | write |
+| | `GET /collections/{c}/indexes/{index}/documents?state=` (10.4) | read |
 | | `POST /documents:list` (the body of the MCP `list_documents`, 4.9) | read |
 | | `GET /chunks/{chunk_id}?index=` (11.4) | read |
 | Search | `POST /search` (11.3) | read |

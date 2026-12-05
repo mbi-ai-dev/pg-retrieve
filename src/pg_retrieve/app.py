@@ -164,6 +164,7 @@ def create_app(
     )
     app.add_middleware(TraceMiddleware, tracer=tel.tracer)
     errors.install(app)
+    app.include_router(indexes.early)  # .../indexes/{index}/documents
     app.include_router(documents.router)  # before the routes ending in {name:path}
     app.include_router(indexes.router)
     app.include_router(registry_api.router)

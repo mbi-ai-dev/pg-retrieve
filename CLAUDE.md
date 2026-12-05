@@ -197,10 +197,11 @@ The core comes first: v1 needs it implemented before anything else can be tested
   pg-retrieve-wiki adds the write tools, element and link tools and embed rendering. The core
   provides single-document write and delete with a version check in the library and HTTP
   API (`docs/spec.md` section 8.5), not over MCP.
-- **Ingest CLI.** An API client: chunks with the shared chunker, embeds through a vLLM
-  next to it when a GPU is present, and posts batches with vectors; otherwise posts text
-  and the server embeds. Idempotent and keyed on content hash. Needs `write` on the
-  target collection; re-embedding needs `admin`.
+- **Ingest CLI.** An API client: `pg-retrieve ingest` posts text and the server chunks
+  and embeds; `pg-retrieve fill` is the GPU worker, which reads the stored documents,
+  chunks with the shared chunker, embeds through a vLLM next to it and posts batches with
+  vectors (`docs/spec.md` 10.4). Idempotent and keyed on content hash. Needs `write` on
+  the target collection; creating a new index for re-embedding needs `admin`.
 
 ## Stack (confirmed 2026-11-28)
 
