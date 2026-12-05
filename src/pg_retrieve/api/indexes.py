@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Path, Response
+from fastapi import APIRouter, Path, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from pg_retrieve.api.deps import CallerDep, ConnDep, ServiceDep
@@ -16,11 +16,15 @@ from pg_retrieve.api.errors import ApiError, not_found
 from pg_retrieve.api.routes import require
 from pg_retrieve.auth import store as auth_store
 from pg_retrieve.auth.model import Role
+from pg_retrieve.documents import store as doc_store
+from pg_retrieve.documents.store import DocumentError
 from pg_retrieve.indexes import fill, stats
 from pg_retrieve.indexes import store as index_store
 from pg_retrieve.indexes.store import IndexingError
 
 router = APIRouter()
+# Registered before the document routes, whose `{name:path}/documents` would match it.
+early = APIRouter()
 
 INDEX = r"^[A-Za-z0-9][A-Za-z0-9._-]*$"
 IndexName = Annotated[str, Path(pattern=INDEX, max_length=100)]
@@ -107,6 +111,36 @@ async def get_index(
         **await index_store.counts(conn, found.id),
         "lex_stats": _stats_out(await stats.get(conn, found.id)),
     }
+
+
+@early.get("/collections/{name:path}/indexes/{index}/documents")
+async def index_documents(
+    name: str,
+    index: IndexName,
+    who: CallerDep,
+    conn: ConnDep,
+    svc: ServiceDep,
+    state: str = "pending,lexical,ready,failed",
+    limit: Annotated[int, Query(ge=1, le=10_000)] = 1000,
+    cursor: str | None = None,
+) -> dict[str, Any]:
+    """Documents of the index by state, for a worker (10.4)."""
+    coll, _ = await require(svc, conn, who, name, Role.READ, "index.documents")
+    wanted = tuple(s for s in state.split(",") if s)
+    bad = [s for s in wanted if s not in index_store.STATES]
+    if bad or not wanted:
+        raise ApiError(
+            422, "invalid", f"state: a comma-separated list of {', '.join(index_store.STATES)}"
+        )
+    try:
+        found = await index_store.get(conn, coll.id, index)
+        after = doc_store.decode_cursor(cursor) if cursor else None
+    except IndexingError as exc:
+        raise _error(exc) from exc
+    except DocumentError as exc:
+        raise ApiError(422, "invalid", str(exc)) from exc
+    rows, last = await index_store.document_states(conn, found.id, wanted, limit, after)
+    return {"documents": rows, "next": doc_store.encode_cursor(last) if last else None}
 
 
 def _stats_out(st: stats.Stats | None) -> dict[str, Any] | None:

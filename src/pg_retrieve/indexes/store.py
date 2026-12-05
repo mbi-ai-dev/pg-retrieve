@@ -64,6 +64,15 @@ class Index:
         return None if self.embed is None else str(self.embed["fingerprint"])
 
     @property
+    def model_entry(self) -> dict[str, Any] | None:
+        """The stored model entry without the service's own `backend` and `endpoint`,
+        as a worker needs it (10.4)."""
+        if self.embed is None:
+            return None
+        hidden = ("backend", "endpoint")
+        return {k: v for k, v in self.embed["model"].items() if k not in hidden}
+
+    @property
     def vector_table(self) -> sql.Identifier:
         return vector_table(self.id)
 
@@ -81,6 +90,7 @@ class Index:
                 "model": self.embed_model,
                 "fingerprint": self.fingerprint,
                 "dimension": self.embed_dim,
+                "entry": self.model_entry,
             },
             "normaliser": self.normaliser,
             "normaliser_version": self.normaliser_version,
@@ -409,7 +419,7 @@ async def counts(conn: AsyncConnection[Any], index_id: int) -> dict[str, Any]:
             (index_id,),
         )
         rows = list(await cur.fetchall())
-    states = {s: 0 for s in ("pending", "lexical", "ready", "failed")}
+    states = {s: 0 for s in STATES}
     for r in rows:
         states[r["state"]] = int(r["n"])
     return {
@@ -418,6 +428,33 @@ async def counts(conn: AsyncConnection[Any], index_id: int) -> dict[str, Any]:
         "queued": sum(int(r["queued"]) for r in rows),
         "truncated_chunks": sum(int(r["truncated"] or 0) for r in rows),
     }
+
+
+STATES = ("pending", "lexical", "ready", "failed")
+
+
+async def document_states(
+    conn: AsyncConnection[Any],
+    index_id: int,
+    states: tuple[str, ...],
+    limit: int,
+    after: str | None,
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Documents of the index in `states`, in `doc_id` order after `after` (10.4); the
+    cursor is the last `doc_id` of a page, encoded by the caller."""
+    async with conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(
+            "SELECT d.doc_id, d.version, s.state, s.queued, s.n_chunks"
+            " FROM document_index_state s JOIN documents d ON d.id = s.document_id"
+            " WHERE s.index_id = %s AND s.state = ANY(%s)"
+            " AND (%s::text IS NULL OR d.doc_id > %s)"
+            " ORDER BY d.doc_id LIMIT %s",
+            (index_id, list(states), after, after, limit + 1),
+        )
+        rows = list(await cur.fetchall())
+    more = len(rows) > limit
+    rows = rows[:limit]
+    return rows, (rows[-1]["doc_id"] if more else None)
 
 
 async def normaliser_for(conn: AsyncConnection[Any], index: Index) -> Normaliser:
