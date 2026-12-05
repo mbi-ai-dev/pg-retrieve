@@ -327,6 +327,8 @@ class IngestConfig(Section):
 
 class EmbedConfig(Section):
     cache: bool = True
+    check_max_texts: int = Field(32, ge=1)  # compatibility check (14.3)
+    check_max_chars: int = Field(20_000, ge=1)
 
 
 class ChunksConfig(Section):

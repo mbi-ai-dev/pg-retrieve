@@ -112,8 +112,9 @@ The core comes first: v1 needs it implemented before anything else can be tested
   self-hosted server must be interchangeable, and the gateway's serving options are
   undocumented. Store a model fingerprint (repository, revision, dimension,
   normalisation, prompt prefixes) with every index, and provide a compatibility check
-  that embeds sample texts through both servers and compares them. A fingerprint
-  mismatch means a new index, never mixing.
+  that embeds sample texts through both servers and compares them (`pg-retrieve
+  embed-check`, run by `fill` first; `docs/spec.md` 14.3). A fingerprint mismatch means
+  a new index, never mixing.
 - **Indexes.** A collection has one or more named indexes, each bundling a chunker,
   an embedding model and a normaliser over the same documents, one of them the default.
   Search takes an optional index name, so the evaluation can compare chunking, embedding

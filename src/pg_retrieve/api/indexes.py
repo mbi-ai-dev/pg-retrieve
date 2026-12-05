@@ -18,6 +18,7 @@ from pg_retrieve.auth import store as auth_store
 from pg_retrieve.auth.model import Role
 from pg_retrieve.documents import store as doc_store
 from pg_retrieve.documents.store import DocumentError
+from pg_retrieve.embedding.errors import EmbeddingError
 from pg_retrieve.indexes import fill, stats
 from pg_retrieve.indexes import store as index_store
 from pg_retrieve.indexes.store import IndexingError
@@ -95,6 +96,48 @@ async def retry_failed(
         (found.id,),
     )
     return {"queued": cur.rowcount}
+
+
+class EmbedRequest(Body):
+    inputs: list[str] = Field(min_length=1)
+
+
+@router.post("/collections/{name:path}/indexes/{index}:embed")
+async def embed_inputs(
+    name: str,
+    index: IndexName,
+    body: EmbedRequest,
+    who: CallerDep,
+    conn: ConnDep,
+    svc: ServiceDep,
+) -> dict[str, Any]:
+    """The inputs embedded through the service's endpoint, as given (14.3)."""
+    coll, _ = await require(svc, conn, who, name, Role.WRITE, "index.embed")
+    try:
+        found = await index_store.get(conn, coll.id, index)
+    except IndexingError as exc:
+        raise _error(exc) from exc
+    if found.embed_model is None:
+        raise ApiError(422, "invalid", f"index {index} is lexical-only")
+    limits = svc.config.embed
+    problems = []
+    if len(body.inputs) > limits.check_max_texts:
+        problems.append(f"inputs: at most {limits.check_max_texts}")
+    problems += [
+        f"inputs[{i}]: at most {limits.check_max_chars} characters"
+        for i, text in enumerate(body.inputs)
+        if len(text) > limits.check_max_chars
+    ]
+    if problems:
+        raise ApiError(422, "invalid", "the request was rejected", {"problems": problems})
+    if not fill.can_call(found, svc.embedders):
+        raise ApiError(409, "not_callable", "the service cannot call this index's model")
+    embedder = svc.embedders[found.embed_model]
+    try:
+        vectors = await embedder.embed(body.inputs)
+    except EmbeddingError as exc:
+        raise ApiError(502, "model_error", str(exc)) from exc
+    return {"model": found.embed_model, "fingerprint": found.fingerprint, "vectors": vectors}
 
 
 @router.get("/collections/{name:path}/indexes/{index}")

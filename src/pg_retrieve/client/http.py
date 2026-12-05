@@ -132,6 +132,13 @@ class Client:
         """One chunk batch of 10.4; returns the document's `state`."""
         return self._call("POST", f"collections/{_c(collection)}/indexes/{_i(index)}/chunks", batch)
 
+    def embed(self, collection: str, index: str, inputs: list[str]) -> dict[str, Any]:
+        """`inputs` embedded as given by the service's endpoint for the index's model:
+        `model`, `fingerprint`, `vectors` (14.3)."""
+        return self._call(
+            "POST", f"collections/{_c(collection)}/indexes/{_i(index)}:embed", {"inputs": inputs}
+        )
+
     def _call(
         self,
         method: str,

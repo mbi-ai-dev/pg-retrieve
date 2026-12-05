@@ -95,6 +95,9 @@ def add_parser(sub: Any) -> None:
     )
     p.add_argument("--limit", type=int, help="fill at most this many documents")
     p.add_argument("--dry-run", action="store_true", help="only list what would be filled")
+    p.add_argument(
+        "--skip-check", action="store_true", help="do not run the compatibility check first"
+    )
     p.add_argument("--url", help="the service URL; default PG_RETRIEVE_URL")
 
 
@@ -139,6 +142,7 @@ def run(args: argparse.Namespace, client: Client | None = None) -> int:
                     batch=args.batch,
                     limit=args.limit,
                     dry_run=args.dry_run,
+                    check=not args.skip_check,
                 )
             )
         except FillError as exc:
@@ -199,11 +203,13 @@ async def fill(
     batch: int = 256,
     limit: int | None = None,
     dry_run: bool = False,
+    check: bool = True,
     log: TextIO | None = None,
     endpoint: Endpoint | None = None,
 ) -> Report:
-    """One run: every `pending` or `lexical` document of the index, `jobs` at a time.
-    `endpoint` replaces the model server's client, for tests."""
+    """One run: every `pending` or `lexical` document of the index, `jobs` at a time,
+    after the compatibility check of 14.3 unless `check` is false. `endpoint` replaces
+    the model server's client, for tests."""
     out = log or sys.stderr
     todo = await asyncio.to_thread(
         lambda: list(client.index_documents(target.collection, target.index, TODO))
@@ -223,6 +229,8 @@ async def fill(
             await embedder.check()
             if embedder.status != "ok":
                 raise FillError(f"model server at {endpoint_cfg.base_url}: {embedder.status}", 1)
+            if check:
+                await _check_first(client, target, embedder, out)
         gate = asyncio.Semaphore(jobs)
 
         async def one(doc_id: str) -> None:
@@ -240,6 +248,28 @@ async def fill(
     finally:
         await ep.aclose()
     return report
+
+
+async def _check_first(
+    client: Client, target: Target, embedder: OpenAIEmbedder, out: TextIO
+) -> None:
+    """The compatibility check before any work, when the service can call the model."""
+    from pg_retrieve.client.check import CHECK_SAMPLES, CheckError
+    from pg_retrieve.client.check import check as compare
+
+    try:
+        result = await compare(client, target, embedder, CHECK_SAMPLES)
+    except ClientError as exc:
+        if exc.status == 409 and exc.error == "not_callable":
+            print("the service cannot call this index's model: nothing to compare", file=out)
+            return
+        raise
+    except CheckError as exc:
+        raise FillError(f"compatibility check: {exc}", 1) from exc
+    for line in result.lines():
+        print(line, file=out)
+    if not result.passed:
+        raise FillError("compatibility check failed; --skip-check to fill anyway", 1)
 
 
 async def fill_document(
