@@ -1,3 +1,11 @@
+## v0.2.0 (2026-12-06)
+
+### Feat
+
+- embedding compatibility check, pg-retrieve embed-check
+- {title} placeholder in an embedding model's document prefix
+- GPU embedding worker, pg-retrieve fill
+
 ## v0.1.0 (2026-12-05)
 
 ### Feat
