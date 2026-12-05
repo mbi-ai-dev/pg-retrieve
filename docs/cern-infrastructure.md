@@ -156,7 +156,10 @@ From the ML help desk meeting (recorded 2026-11-16): the serving options of the 
 models (revision, precision, engine, truncation, pooling, normalisation) are not documented
 and may differ from the models' public defaults. The gateway is heavily used, so prefer
 small models for expansion and reranking. The Vertex AI models are not to be used. Whether
-task prefixes are added server-side is unknown; assume the client adds them.
+task prefixes are added server-side is unknown; assume the client adds them. The
+compatibility check (`pg-retrieve embed-check`, spec 14.3) sends byte-identical inputs
+to the gateway and to a self-hosted vLLM, so a server-side prefix makes it fail; run it
+once a vLLM serves the same model.
 
 **Batch API (planned, reported 2026-11-30, not verified).** CERN intends to enable the
 gateway's batch interface, the LiteLLM proxy's OpenAI-compatible

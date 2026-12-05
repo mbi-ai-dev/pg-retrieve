@@ -2297,8 +2297,8 @@ index with vectors made by a model server next to it, usually vLLM on a GPU host
   `chunker_version` its own chunker computes from the index's options differs from the
   index's (the client package differs from the service's: install the service's
   version), and (exit 1) when the model server does not list the model, cannot be
-  reached or returns vectors of another dimension. The compatibility check of 14.3
-  is a separate step; the worker does not run it.
+  reached or returns vectors of another dimension, and when the compatibility check of
+  14.3 fails, which it runs first when the service can call the model.
 - **Per document.** Chunk with the shared chunker, embed the chunks with the context
   line of 12.8 in batches of the entry's `batch_size`, normalise when `normalise` is
   true (the same client code as the service, 14.3), and post them with their vectors in
@@ -2492,7 +2492,8 @@ owns the text of a document, and metadata comes from the same job or through it.
   access.
 - A collection the caller cannot read is 404; an action above the caller's role on a
   readable collection is 403 (1.5). Other codes: 409 version mismatch, 410 gone
-  (superseded chunk, expired cursor), 413 too large, 422 validation, 429 rate limit.
+  (superseded chunk, expired cursor), 413 too large, 422 validation, 429 rate limit,
+  502 a model endpoint failed where no fallback exists (14.3).
 - Errors are `{"error": "<code>", "message": "...", "detail": {...}}`.
 - Lists are paged with `limit` and an opaque `cursor`; the response has `next`.
 - The same names and meanings as the MCP tools (4.4), so one description serves both.
@@ -2515,6 +2516,7 @@ owns the text of a document, and metadata comes from the same job or through it.
 | | `POST /collections/{c}/documents:delete`, `POST /collections/{c}/diff` (10.5) | write |
 | Chunks | `POST /collections/{c}/indexes/{index}/chunks` (10.4), `POST /collections/{c}/indexes/{index}:retry` (10.3) | write |
 | | `GET /collections/{c}/indexes/{index}/documents?state=` (10.4) | read |
+| | `POST /collections/{c}/indexes/{index}:embed` (14.3, compatibility check) | write |
 | | `POST /documents:list` (the body of the MCP `list_documents`, 4.9) | read |
 | | `GET /chunks/{chunk_id}?index=` (11.4) | read |
 | Search | `POST /search` (11.3) | read |
@@ -2863,11 +2865,13 @@ What each leg adds:
 - **Vector leg.** The embedding input is the model's document prefix (from the
   fingerprint, CLAUDE.md "Task prompts"), then a context line
   `<title> | <heading path joined by " > ">`, then `text`. The context line is the
-  option `context_header` (default on), so an evaluation can compare it.
+  option `context_header` (default on), so an evaluation can compare it. When the prefix
+  holds the `{title}` placeholder (14.3), the title is filled in there and the context
+  line is the heading path alone, left out for a chunk without headings.
 - **Model limit.** When an index is created, the server checks that `max_chars` plus the
-  length of the model's `document_prefix`, divided by `index.chars_per_token_min`
+  length of the model's `document_prefix` (without a `{title}` placeholder), divided by `index.chars_per_token_min`
   (default 1.8, the 1st percentile measured in 12.11), plus 32 tokens for the context
-  line when `context_header` is on, fits the embedding model's `max_input_tokens`, and
+  line when `context_header` is on or the prefix holds `{title}`, fits the embedding model's `max_input_tokens`, and
   refuses the index otherwise. The default 3,600 characters need 2,000 tokens plus the
   prefix and the context line, which fits EmbeddingGemma's 2,048 with a short prefix. Chunks the endpoint still truncates are counted in the index state
   as warnings, never silently. An endpoint that reports only the total tokens of a
@@ -3091,7 +3095,8 @@ The plan is the list of queries each leg runs. Every query carries a weight for 
   phrase, an excluded term any of its tokens. A query of stopwords only finds nothing.
 - **Vector queries** are embedded with the model's query prefix (CLAUDE.md "Task
   prompts"), once per distinct embedding fingerprint among the indexes in scope. A
-  `hyde` passage is a hypothetical document, so it takes the document prefix. Query
+  `hyde` passage is a hypothetical document, so it takes the document prefix, with
+  `none` for a `{title}` placeholder (14.3). Query
   embeddings are cached by fingerprint, prefix and text.
 - **Embedding failure.** Embedding the queries is a model stage (13.10). If it fails for
   a model, or the index has no embedding or its model is not available with the index's
@@ -3418,7 +3423,7 @@ models:
       dimension: 768
       normalise: true             # L2-normalise vectors before storing
       query_prefix: "task: search result | query: "
-      document_prefix: "title: none | text: "
+      document_prefix: "title: {title} | text: "
       max_input_tokens: 2048
       batch_size: 64
   chat:
@@ -3446,6 +3451,16 @@ models:
   unusable for the vector leg until it is changed back or a new index is built.
 - **Prefixes** are configuration per model, never code (CLAUDE.md "Task prompts"). The
   values above are examples for EmbeddingGemma, not defaults.
+- **Title placeholder (decided 2026-12-06).** `document_prefix` may contain `{title}`,
+  for models trained with the title in their document prompt, such as EmbeddingGemma's
+  `title: {title | "none"} | text: `. The service replaces every `{title}` with the
+  document's title (9.2, 10.2), its runs of whitespace collapsed to one space, or with
+  `none` where there is no document (a HyDE passage, 13.3). Nothing else in the prefix
+  is interpreted: no other braces, no escapes. The template, not the filled text, is
+  part of the fingerprint. `query_prefix` takes no placeholder; a configuration with
+  `{title}` in it is rejected. With the placeholder the context line of 12.8 carries
+  only the heading path. Whether the title in the prompt beats the context line is for
+  the evaluation: an index with a fixed prefix is the comparison.
 - **Dimension check.** At start-up the service embeds one short text per `openai`
   embedding model in use and compares the length with `dimension`. A mismatch makes the
   indexes using that model unavailable for the vector leg and is reported by `/ready`
@@ -3498,6 +3513,51 @@ Rules:
   `llama-server` offers the same OpenAI routes for GGUF models and is used the same way:
   it is a configuration choice, not code. Its quantised vectors are unlikely to match
   the gateway's, so it suits an index of its own.
+
+**Compatibility check (decided 2026-12-06).** Vectors of one model entry made by two
+servers, such as the gateway and a vLLM next to a worker, may only meet in one index
+when they agree. The fingerprint cannot tell: it covers the entry, not how a server
+serves it. The check embeds the same inputs through both servers and compares the
+vectors.
+
+- **Service side.** `POST /collections/{c}/indexes/{index}:embed` (`write`, as filling
+  needs) takes `{"inputs": ["...", ...]}` and returns `{"model", "fingerprint",
+  "vectors"}`: the inputs embedded through the service's endpoint for the index's
+  model, exactly as given (the caller has added the prefixes, as for every embedder),
+  and normalised as the entry says. At most `embed.check_max_texts` inputs (default 32)
+  of at most `embed.check_max_chars` characters each (default 20,000), else 422. 409
+  `not_callable` when the server cannot call the index's model (10.3), 422 for a
+  lexical-only index, 502 `model_error` when the endpoint fails. Inputs go only to the
+  configured endpoint, as every write's chunks do (CLAUDE.md "Licensing").
+- **Byte-identical inputs.** Both servers get the same strings, with the prefixes
+  already in them. A server that adds a prefix of its own, or that truncates, pools or
+  normalises differently, therefore fails the check; this is how the open question of
+  `docs/cern-infrastructure.md`, whether the gateway adds task prefixes, is answered.
+- **The command.** `pg-retrieve embed-check <collection> <index> [--embed-url URL]
+  [--embed-model NAME] [--samples N] [--min-cosine X] [--json]`, with the same URL,
+  token and key settings as `fill` (10.4). It takes the model entry from the index as
+  `fill` does, picks `--samples` documents (default 16) spread evenly over the index's
+  documents in `doc_id` order, in any state, and builds two inputs from each: a
+  document input (its middle chunk, as 12.8 embeds it) and a query input (the query
+  prefix and the document's title). It embeds them through both servers, in requests
+  within the service's limit.
+- **Verdict.** The cosine of each input's two vectors. The check passes when the lowest
+  is at least `--min-cosine` (default 0.99). The report gives the lowest and mean cosine
+  for documents and for queries, the three worst inputs by `doc_id`, and, for
+  information, how often a query's nearest sample document is the same with both
+  servers' vectors. The repository, revision and fingerprint of the entry and the
+  model names both servers report are printed with it, so the result can be recorded
+  (14.9 item 2); `--json` prints the same as one JSON object. Exit 0 when it passes, 1
+  when it fails or a server cannot be used, 2 for usage and settings.
+- **The threshold** is a starting value, to be revisited with the first real pair of
+  servers (14.9 item 4): float32 against bfloat16 serving of one model is expected well
+  above 0.999, a different revision, pooling or prompt well below 0.99.
+- **In the worker.** `fill` runs the check with 8 samples before any work when the
+  service can call the index's model, and stops (exit 1) when it fails; `--skip-check`
+  turns it off. When the service answers `not_callable`, the index is filled by
+  workers only, nothing is compared, and `fill` says so and goes on.
+- **Not stored.** The service keeps no record of a check; it is stateless (14.9 item
+  3). The JSON output is the record.
 
 ### 14.4 Keys and defaults
 
@@ -3564,6 +3624,8 @@ ingest:
   max_attempts: 5                     # then the row is failed (10.3)
 embed:
   cache: true                         # vector reuse by chunk text (10.3)
+  check_max_texts: 32                 # inputs per compatibility check request (14.3)
+  check_max_chars: 20000              # characters per input of that request (14.3)
 chunks:
   history_days: 30
 changes:

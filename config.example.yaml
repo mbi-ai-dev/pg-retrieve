@@ -44,7 +44,7 @@ models:
       revision: unverified            # what the compatibility check matched (14.9)
       dimension: 768
       query_prefix: "task: search result | query: "
-      document_prefix: "title: none | text: "
+      document_prefix: "title: {title} | text: "
       max_input_tokens: 2048
   chat:
     small:                            # query expansion and rerank (spec 13.3, 13.8)

@@ -19,6 +19,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from pg_retrieve.config import Config
 from pg_retrieve.embedding import Embedder, PermanentEmbeddingError
+from pg_retrieve.embedding.inputs import embedding_input
 from pg_retrieve.indexes import fill
 from pg_retrieve.indexes.store import Index, by_id
 
@@ -89,7 +90,7 @@ async def process(pool: AsyncConnectionPool, embedders: Mapping[str, Embedder], 
         if not rows:
             break
         texts = [
-            fill.embedding_input(embedder.document_prefix, doc.title, hp, text, context)
+            embedding_input(embedder.document_prefix, doc.title, hp, text, context)
             for _, hp, text in rows
         ]
         vectors = await embedder.embed(texts)

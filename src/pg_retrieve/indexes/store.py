@@ -17,6 +17,7 @@ from psycopg.types.json import Jsonb
 
 from pg_retrieve import chunking, normalising, registry
 from pg_retrieve.config import Config
+from pg_retrieve.embedding.inputs import TITLE
 from pg_retrieve.normalising import Normaliser, NormaliserError
 
 HNSW_MAX_DIM = {"vector": 2000, "halfvec": 4000}
@@ -268,8 +269,9 @@ def _input_tokens(config: Config, options: dict[str, Any], prefix: str) -> int |
     if not isinstance(max_chars, int):
         return None
     ratio = config.index.chars_per_token_min
-    context = CONTEXT_TOKENS if options.get("context_header", False) else 0
-    return math.ceil((max_chars + len(prefix)) / ratio) + context
+    title = TITLE in prefix  # the title is filled in where the context line had it
+    context = CONTEXT_TOKENS if options.get("context_header", False) or title else 0
+    return math.ceil((max_chars + len(prefix.replace(TITLE, ""))) / ratio) + context
 
 
 async def create(

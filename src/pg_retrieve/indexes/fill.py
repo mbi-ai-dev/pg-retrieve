@@ -8,7 +8,7 @@ hold the transaction.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -415,13 +415,3 @@ async def _stored(conn: AsyncConnection[Any], index: Index, doc: Doc, seq: int) 
     assert row is not None
     row["heading_path"] = list(row["heading_path"])
     return dict(row)
-
-
-def embedding_input(
-    prefix: str, title: str, heading_path: Sequence[str], text: str, context_header: bool
-) -> str:
-    """Document prefix, context line and text (12.8)."""
-    if not context_header:
-        return prefix + text
-    context = title if not heading_path else f"{title} | {' > '.join(heading_path)}"
-    return f"{prefix}{context}\n{text}"

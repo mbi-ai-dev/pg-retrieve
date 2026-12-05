@@ -8,6 +8,7 @@ import sys
 import psycopg
 
 from pg_retrieve.auth import cli as auth_cli
+from pg_retrieve.client import check as check_cli
 from pg_retrieve.client import fill as fill_cli
 from pg_retrieve.client import ingest as ingest_cli
 from pg_retrieve.config import ConfigError, load_config, missing_secrets
@@ -43,6 +44,7 @@ def main(argv: list[str] | None = None) -> int:
     auth_cli.add_parser(sub)
     ingest_cli.add_parser(sub)
     fill_cli.add_parser(sub)
+    check_cli.add_parser(sub)
     args = parser.parse_args(argv)
     if args.command == "serve":
         return _serve()
@@ -56,6 +58,8 @@ def main(argv: list[str] | None = None) -> int:
         return ingest_cli.run(args)
     if args.command == "fill":
         return fill_cli.run(args)
+    if args.command == "embed-check":
+        return check_cli.run(args)
 
     try:
         schema = args.schema or load_config().database.schema_

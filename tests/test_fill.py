@@ -246,7 +246,7 @@ def test_changed_document_fails_and_exit_codes(
         return doc
 
     monkeypatch.setattr(writer, "get_document", stale)
-    report, log = run_fill(writer, target, server)
+    report, log = run_fill(writer, target, server, check=False)  # the check reads too
     assert (report.filled, report.failed) == (0, 1)
     assert "failed small: 409 version_mismatch" in log
     monkeypatch.setattr(writer, "get_document", real)
@@ -262,6 +262,7 @@ def test_changed_document_fails_and_exit_codes(
         timeout=1.0,
         limit=None,
         dry_run=False,
+        skip_check=False,
         url=None,
     )
     monkeypatch.delenv("PG_RETRIEVE_EMBED_URL", raising=False)
