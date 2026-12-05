@@ -20,6 +20,7 @@ from psycopg import AsyncConnection, sql
 
 from pg_retrieve.config import Config
 from pg_retrieve.embedding import Embedder
+from pg_retrieve.embedding.inputs import document_prefix
 from pg_retrieve.indexes import stats
 from pg_retrieve.indexes.store import Index
 from pg_retrieve.search.filters import Predicate
@@ -285,7 +286,9 @@ class QueryVectors:
         self.cache: OrderedDict[tuple[str, str, str], list[float]] = OrderedDict()
 
     async def get(self, embedder: Embedder, text: str, *, passage: bool = False) -> list[float]:
-        prefix = embedder.document_prefix if passage else embedder.query_prefix
+        prefix = (
+            document_prefix(embedder.document_prefix, None) if passage else embedder.query_prefix
+        )
         key = (embedder.fingerprint, prefix, text)
         if key in self.cache:
             self.cache.move_to_end(key)

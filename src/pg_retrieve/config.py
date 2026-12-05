@@ -232,6 +232,13 @@ class EmbeddingModel(Section):
     max_input_tokens: int = Field(ge=1)
     batch_size: int = Field(64, ge=1)
 
+    @field_validator("query_prefix")
+    @classmethod
+    def _no_title_in_query(cls, v: str) -> str:
+        if "{title}" in v:  # queries have no document (14.3)
+            raise ValueError("the {title} placeholder belongs in document_prefix only")
+        return v
+
     @property
     def fingerprint(self) -> str:
         """16 hex digits over what makes vectors comparable (14.3)."""

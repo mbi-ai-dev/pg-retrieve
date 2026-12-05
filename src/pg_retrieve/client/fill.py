@@ -23,8 +23,8 @@ from pg_retrieve.client.http import Client, ClientError
 from pg_retrieve.config import EmbeddingModel, EndpointConfig
 from pg_retrieve.documents.parse import split_frontmatter
 from pg_retrieve.embedding.errors import EmbeddingError
+from pg_retrieve.embedding.inputs import embedding_input
 from pg_retrieve.embedding.openai import Endpoint, OpenAIEmbedder
-from pg_retrieve.indexes.fill import embedding_input
 
 TODO = ("pending", "lexical")
 

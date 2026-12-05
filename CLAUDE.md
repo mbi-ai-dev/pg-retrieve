@@ -121,7 +121,8 @@ The core comes first: v1 needs it implemented before anything else can be tested
   Spec: `docs/spec.md` section 3.
 - **Task prompts.** The client adds the per-model query and document prefixes itself
   (for example EmbeddingGemma's `task: search result | query: ...`). They are config per
-  model family, not hard-coded.
+  model family, not hard-coded. A document prefix may hold `{title}`, filled with the
+  document's title (EmbeddingGemma's `title: {title} | text: `).
 - **No dedicated reranker on the endpoint.** Reranking is an optional, switchable stage
   with backends: `llm` (yes/no scoring with `top_logprobs` when the endpoint returns
   them, otherwise a parsed numeric score) and `cross-encoder` (Qwen3-Reranker on a

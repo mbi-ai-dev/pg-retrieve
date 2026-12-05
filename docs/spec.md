@@ -2863,11 +2863,13 @@ What each leg adds:
 - **Vector leg.** The embedding input is the model's document prefix (from the
   fingerprint, CLAUDE.md "Task prompts"), then a context line
   `<title> | <heading path joined by " > ">`, then `text`. The context line is the
-  option `context_header` (default on), so an evaluation can compare it.
+  option `context_header` (default on), so an evaluation can compare it. When the prefix
+  holds the `{title}` placeholder (14.3), the title is filled in there and the context
+  line is the heading path alone, left out for a chunk without headings.
 - **Model limit.** When an index is created, the server checks that `max_chars` plus the
-  length of the model's `document_prefix`, divided by `index.chars_per_token_min`
+  length of the model's `document_prefix` (without a `{title}` placeholder), divided by `index.chars_per_token_min`
   (default 1.8, the 1st percentile measured in 12.11), plus 32 tokens for the context
-  line when `context_header` is on, fits the embedding model's `max_input_tokens`, and
+  line when `context_header` is on or the prefix holds `{title}`, fits the embedding model's `max_input_tokens`, and
   refuses the index otherwise. The default 3,600 characters need 2,000 tokens plus the
   prefix and the context line, which fits EmbeddingGemma's 2,048 with a short prefix. Chunks the endpoint still truncates are counted in the index state
   as warnings, never silently. An endpoint that reports only the total tokens of a
@@ -3091,7 +3093,8 @@ The plan is the list of queries each leg runs. Every query carries a weight for 
   phrase, an excluded term any of its tokens. A query of stopwords only finds nothing.
 - **Vector queries** are embedded with the model's query prefix (CLAUDE.md "Task
   prompts"), once per distinct embedding fingerprint among the indexes in scope. A
-  `hyde` passage is a hypothetical document, so it takes the document prefix. Query
+  `hyde` passage is a hypothetical document, so it takes the document prefix, with
+  `none` for a `{title}` placeholder (14.3). Query
   embeddings are cached by fingerprint, prefix and text.
 - **Embedding failure.** Embedding the queries is a model stage (13.10). If it fails for
   a model, or the index has no embedding or its model is not available with the index's
@@ -3418,7 +3421,7 @@ models:
       dimension: 768
       normalise: true             # L2-normalise vectors before storing
       query_prefix: "task: search result | query: "
-      document_prefix: "title: none | text: "
+      document_prefix: "title: {title} | text: "
       max_input_tokens: 2048
       batch_size: 64
   chat:
@@ -3446,6 +3449,16 @@ models:
   unusable for the vector leg until it is changed back or a new index is built.
 - **Prefixes** are configuration per model, never code (CLAUDE.md "Task prompts"). The
   values above are examples for EmbeddingGemma, not defaults.
+- **Title placeholder (decided 2026-12-06).** `document_prefix` may contain `{title}`,
+  for models trained with the title in their document prompt, such as EmbeddingGemma's
+  `title: {title | "none"} | text: `. The service replaces every `{title}` with the
+  document's title (9.2, 10.2), its runs of whitespace collapsed to one space, or with
+  `none` where there is no document (a HyDE passage, 13.3). Nothing else in the prefix
+  is interpreted: no other braces, no escapes. The template, not the filled text, is
+  part of the fingerprint. `query_prefix` takes no placeholder; a configuration with
+  `{title}` in it is rejected. With the placeholder the context line of 12.8 carries
+  only the heading path. Whether the title in the prompt beats the context line is for
+  the evaluation: an index with a fixed prefix is the comparison.
 - **Dimension check.** At start-up the service embeds one short text per `openai`
   embedding model in use and compares the length with `dimension`. A mismatch makes the
   indexes using that model unavailable for the vector leg and is reported by `/ready`
