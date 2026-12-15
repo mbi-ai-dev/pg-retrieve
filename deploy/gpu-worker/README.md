@@ -14,24 +14,21 @@ settled the open questions below.
 The manifest is written for EmbeddingGemma (`google/embeddinggemma-300m`) on a T4. For
 another model, change the vLLM arguments to match the index's model entry.
 
-## What the trial must settle
+## What the trial has settled
 
-These are open in `docs/spec.md` 14.9 item 4. The vLLM documentation does not answer
-them for this model and GPU (checked 2026-12-06):
+A run of the vLLM container alone on ml.cern.ch (2026-12-15, vLLM v0.35.0, model commit
+`57c266a7`) answered the model questions. Details are in `docs/cern-infrastructure.md`,
+"vLLM on a T4".
 
-1. **Attention backend on Turing.** Does vLLM start on a T4 (compute capability 7.5),
-   and which attention backend does it pick? FlashAttention needs 8.0 or newer. Two
-   backends have no compute-capability limit in vLLM's table: `TRITON_ATTN` and
-   `FLEX_ATTENTION`. If the default fails, set one of them with `--attention-backend`.
-2. **float32.** The T4 has no bfloat16, and EmbeddingGemma is documented as unreliable
-   in float16. Does it run in float32, and at what throughput?
-3. **Sentence Transformers layers.** EmbeddingGemma's Sentence Transformers pipeline is
-   mean pooling, two dense projections, then normalisation. vLLM reads pooling and
-   normalisation from `modules.json`. Its documentation does not say whether it applies
-   the dense layers. If it does not, the compatibility check fails against the gateway.
-4. **Prompts.** vLLM's `/v1/embeddings` adds no prompts, and pg-retrieve sends them
-   itself. Whether the gateway adds its own is the open question of
-   `docs/cern-infrastructure.md`. The compatibility check answers it.
+1. **Attention backend on Turing.** vLLM picks `TRITON_ATTN` on its own; no option needed.
+2. **float32.** It runs, at about 6,200 tokens/s.
+3. **Sentence Transformers layers.** vLLM applies mean pooling, both dense projections and
+   the normalisation.
+4. **Prompts.** The gateway's vectors equal this server's for the same input, so the
+   gateway adds no prompts of its own.
+
+Still open, because they need a running pg-retrieve service: `embed-check`, `fill`, and
+the two containers together in one pod.
 
 ## Steps
 
@@ -109,12 +106,17 @@ See `docs/cern-infrastructure.md`, section "ml.cern.ch".
 - **Namespace and context.** The personal namespace is the CERN username; the kubectl
   context is `ml-prod`.
 - **GPU quota.** One NVIDIA GPU per personal namespace, so this pod uses all of it.
+- **Node label.** `nvidia.com/gpu.product: Tesla-T4`. Listing nodes is forbidden for users,
+  so step 2's `kubectl get nodes` does not work here.
+- **CPU and memory.** The cluster rejects pods that set them and assigns its own.
+- **Images.** Pull through `registry.cern.ch`, a public cache of Docker Hub and ghcr.io,
+  by putting it in front of the image names in `pod.yaml`. No login or mirror is needed:
+  - `registry.cern.ch/docker.io/vllm/vllm-openai:<tag>`
+  - `registry.cern.ch/ghcr.io/mbi-ai-dev/pg-retrieve:<version>`
 - **Not verified yet:**
-  - The exact T4 node label.
-  - Whether the cluster pulls from Docker Hub and ghcr.io directly. Otherwise, mirror
-    both images to the CERN GitLab registry.
   - Whether a pod can reach the pg-retrieve service on OpenShift PaaS. Kubeflow
-    namespaces may inject an Istio sidecar that affects outbound traffic.
+    namespaces may inject an Istio sidecar that affects outbound traffic; in the
+    namespace of the trial, injection was disabled.
 
   Note what step 3 shows for each.
 - **No KServe.** This pod does not use KServe. Serving a model to the service for query

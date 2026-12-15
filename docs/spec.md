@@ -3758,7 +3758,9 @@ replaced by these when the configuration is implemented.
 3. **Several instances.** Configuration is per instance. Whether two instances sharing a
    database must have the same `models` and `index` sections, and how that is checked,
    is open until a deployment runs more than one.
-4. **vLLM on a T4.** To check before the worker is built: that the vLLM version deployed
+4. **vLLM on a T4.** The Turing, float32 and throughput questions were answered on
+   2026-12-15 (`docs/cern-infrastructure.md`, "vLLM on a T4"); the KServe and PaaS
+   questions remain. To check before the worker is built: that the vLLM version deployed
    still supports Turing GPUs and with which attention backend; that EmbeddingGemma,
    which is documented as unreliable in float16, runs in float32 on a T4 (the T4 has no
    bfloat16) and at what throughput; whether KServe's Hugging Face runtime on ml.cern.ch

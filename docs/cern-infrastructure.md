@@ -155,8 +155,9 @@ two weeks. Store the model name with every embedding set.
 From the ML help desk meeting (recorded 2026-11-16): the serving options of the embedding
 models (revision, precision, engine, truncation, pooling, normalisation) are not documented
 and may differ from the models' public defaults. The gateway is heavily used, so prefer
-small models for expansion and reranking. The Vertex AI models are not to be used. Whether
-task prefixes are added server-side is unknown; assume the client adds them. The
+small models for expansion and reranking. The Vertex AI models are not to be used. For
+`embeddinggemma-300m` the gateway adds no task prefixes and serves the public pooling and
+normalisation (measured 2026-12-15, "vLLM on a T4" below); the client adds them. The
 compatibility check (`pg-retrieve embed-check`, spec 14.3) sends byte-identical inputs
 to the gateway and to a self-hosted vLLM, so a server-side prefix makes it fail; run it
 once a vLLM serves the same model.
@@ -217,6 +218,42 @@ cross-encoder reranker if LLM reranking proves too slow.
   seven days by default. Embedding or rerank models are not documented as supported;
   a custom runtime from an image in the CERN GitLab registry would be needed.
 - Reachability from OpenShift PaaS is not documented. Confirm before planning on it.
+
+### vLLM on a T4 (measured 2026-12-15)
+
+One pod with `vllm/vllm-openai:v0.35.0` serving `google/embeddinggemma-300m` at commit
+`57c266a740f537b4dc058e1b0cda161fd15afa75`, `--runner=pooling --dtype=float32`, on a
+Tesla T4 (driver 590.48.01).
+
+- **Attention backend:** `TRITON_ATTN`, chosen by vLLM; it reports FlashAttention 2 as
+  unsupported on this GPU.
+- **Throughput:** 6,191 to 6,316 tokens/s in batches (about 7.3 texts of 852 tokens per
+  second), 5,928 tokens/s one text at a time; larger batches or more clients do not help.
+  Synthetic texts. 150,000 chunks of 900 tokens would take about 6 hours.
+- **GPU memory:** 1.7 GB used.
+- **Same vectors as the gateway:** cosine 1.000000 and norm 1.0 on 8 generic inputs
+  (query and document prefixes, no prefix, German, LaTeX, one long text). This was an
+  ad-hoc comparison, not `pg-retrieve embed-check`, which needs a service.
+- **Dense layers applied:** vLLM's vectors equal a Transformers reference with mean
+  pooling and both dense layers (cosine 1.000000); without them the cosine is about 0.
+- **Start:** the image (10 GB) took 4 minutes to pull from Docker Hub; with it on the node,
+  the pod was ready in under 2 minutes.
+- **Platform rules:** pods that set CPU or memory are rejected; the cluster assigned 24
+  CPUs and 140 GB to the GPU container. Containers do not run with a writable home, and
+  vLLM fails without one, so `HOME` points to a volume.
+- Users cannot list nodes. The T4 label is `nvidia.com/gpu.product: Tesla-T4`.
+
+## registry.cern.ch: pull-through image cache (checked 2026-12-15)
+
+Harbor, with public proxy projects for `docker.io`, `ghcr.io`, `quay.io`, `gcr.io`,
+`nvcr.io`, `registry.k8s.io` and `k8s.gcr.io`. Put `registry.cern.ch/` in front of the
+full upstream name. Anonymous manifest requests from lxplus succeeded for:
+
+- `registry.cern.ch/docker.io/vllm/vllm-openai:v0.35.0`, with the same digest as on
+  Docker Hub (`sha256:626d4b15...`).
+- `registry.cern.ch/ghcr.io/mbi-ai-dev/pg-retrieve:0.2.0`.
+
+Not yet tested: a pull from an ml.cern.ch or PaaS node.
 
 ## MONIT: telemetry (docs read 2026-11-29)
 
