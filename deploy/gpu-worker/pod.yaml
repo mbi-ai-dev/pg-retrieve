@@ -31,17 +31,18 @@ spec:
         - --max-model-len=2048                  # the entry's max_input_tokens
         - --host=127.0.0.1                      # only the worker next to it calls it
         - --port=8000
-        # - --attention-backend=TRITON_ATTN     # if the default fails on Turing (sm 7.5);
-        #                                       # FLEX_ATTENTION is the other candidate
+        # No --attention-backend: vLLM v0.35.0 picks TRITON_ATTN on a T4 by itself.
       env:
         - name: HF_TOKEN
           valueFrom:
             secretKeyRef: {name: hf-token, key: HF_TOKEN}
+        - name: HOME  # vLLM and FlashInfer write to ~/.cache and fail if they cannot
+          value: /cache
         - name: HF_HOME
           value: /cache/huggingface
-      resources:
-        requests: {cpu: "2", memory: 8Gi}
-        limits: {cpu: "4", memory: 16Gi, nvidia.com/gpu: 1}
+      resources:  # the GPU only: ml.cern.ch rejects CPU and memory settings and assigns
+                  # its own. Elsewhere, 2 to 4 CPUs and 8 to 16 GiB are a starting point.
+        limits: {nvidia.com/gpu: 1}
       readinessProbe:  # exec: vLLM listens on localhost only, out of the kubelet's reach
         exec:
           command:
@@ -67,9 +68,6 @@ spec:
         - name: PG_RETRIEVE_TOKEN
           valueFrom:
             secretKeyRef: {name: pg-retrieve-worker, key: PG_RETRIEVE_TOKEN}
-      resources:
-        requests: {cpu: 500m, memory: 512Mi}
-        limits: {cpu: "2", memory: 2Gi}
 
   volumes:
     - name: cache
