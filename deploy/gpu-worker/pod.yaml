@@ -1,0 +1,78 @@
+# A GPU worker for pg-retrieve: vLLM serving one embedding model, and the pg-retrieve
+# image next to it for `embed-check` and `fill` (docs/spec.md 1.6, 10.4, 14.3).
+#
+# A trial pod, run by hand with `kubectl exec` (see README.md). Plain Kubernetes with one
+# NVIDIA GPU; nothing here needs KServe. Lines marked CHANGE are per deployment.
+#
+# Secrets it reads (create them first, README.md step 1):
+#   hf-token            HF_TOKEN: the model is gated on Hugging Face
+#   pg-retrieve-worker  PG_RETRIEVE_URL, PG_RETRIEVE_TOKEN (a personal token, role write)
+apiVersion: v1
+kind: Pod
+metadata:
+  name: pgr-gpu-worker
+  labels:
+    app: pgr-gpu-worker
+spec:
+  restartPolicy: Never
+  nodeSelector:
+    nvidia.com/gpu.product: Tesla-T4  # CHANGE: the node label of the GPU; list with
+                                      # kubectl get nodes -L nvidia.com/gpu.product
+  containers:
+    - name: vllm
+      image: docker.io/vllm/vllm-openai:v0.0.0  # CHANGE: pin a release (README.md step 2)
+      args:
+        - --model=google/embeddinggemma-300m
+        - --revision=main                       # CHANGE: the commit of the index's model entry
+        - --served-model-name=embeddinggemma-300m  # the entry's `model`: fill's default
+        - --runner=pooling                      # an embedding model, /v1/embeddings
+        - --dtype=float32                       # T4 has no bfloat16; EmbeddingGemma is
+                                                # documented as unreliable in float16
+        - --max-model-len=2048                  # the entry's max_input_tokens
+        - --host=127.0.0.1                      # only the worker next to it calls it
+        - --port=8000
+        # - --attention-backend=TRITON_ATTN     # if the default fails on Turing (sm 7.5);
+        #                                       # FLEX_ATTENTION is the other candidate
+      env:
+        - name: HF_TOKEN
+          valueFrom:
+            secretKeyRef: {name: hf-token, key: HF_TOKEN}
+        - name: HF_HOME
+          value: /cache/huggingface
+      resources:
+        requests: {cpu: "2", memory: 8Gi}
+        limits: {cpu: "4", memory: 16Gi, nvidia.com/gpu: 1}
+      readinessProbe:  # exec: vLLM listens on localhost only, out of the kubelet's reach
+        exec:
+          command:
+            - python3
+            - -c
+            - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)
+        periodSeconds: 10
+        timeoutSeconds: 10
+        failureThreshold: 60  # the first start downloads the model
+      volumeMounts:
+        - {name: cache, mountPath: /cache}
+        - {name: shm, mountPath: /dev/shm}
+
+    - name: worker
+      image: ghcr.io/mbi-ai-dev/pg-retrieve:0.2.0  # CHANGE: the service's version
+      command: ["sleep", "infinity"]              # driven with kubectl exec
+      env:
+        - name: PG_RETRIEVE_EMBED_URL
+          value: http://127.0.0.1:8000/v1
+        - name: PG_RETRIEVE_URL
+          valueFrom:
+            secretKeyRef: {name: pg-retrieve-worker, key: PG_RETRIEVE_URL}
+        - name: PG_RETRIEVE_TOKEN
+          valueFrom:
+            secretKeyRef: {name: pg-retrieve-worker, key: PG_RETRIEVE_TOKEN}
+      resources:
+        requests: {cpu: 500m, memory: 512Mi}
+        limits: {cpu: "2", memory: 2Gi}
+
+  volumes:
+    - name: cache
+      emptyDir: {sizeLimit: 10Gi}  # the model again after a restart; a PVC keeps it
+    - name: shm
+      emptyDir: {medium: Memory, sizeLimit: 2Gi}
