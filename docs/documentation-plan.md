@@ -20,17 +20,23 @@ real remotes before using them in URLs or config.
 | Repo | Role | Docs it owns |
 |---|---|---|
 | `pg-retrieve` | Core: hybrid search, FastAPI HTTP API, MCP server, CLI | Generated reference (REST, MCP tools, Python API, CLI) |
-| `pg-retrieve-agent` | Agent layer on top of the core | Reference for its tools and config; how-tos for agent workflows |
-| `pg-retrieve-web` | Web UI | UI user guide; contract with the API (`/ui/*`) |
-| `pg-retrieve-delphi` | Deployment for the DELPHI/LEP use case | Corpus, taxonomy, ingestion setup, example queries |
-| `pg-retrieve-mbi` | Deployment for the institute (MBI) | Same, for institute content and users. Keep private |
+| `pg-retrieve-agent` | Agent layer on top of the core | Reference for its API and config |
+| `pg-retrieve-chat` | Web UI (chat) on top of `pg-retrieve-agent` | UI user guide; contract with the agent's API |
+| `pg-retrieve-delphi` | Deployment for the DELPHI/LEP use case | Corpus, taxonomy, ingestion setup, example queries. Private |
+| `pg-retrieve-mbi` | Deployment for the institute (MBI) | Same, for institute content and users. Private |
+| `pg-retrieve-paper` | The publication about the system | None in the manual. Private |
 
-The first three are the product. The last two are deployments (instances) of the
-product.
+The first three are the product. `-delphi` and `-mbi` are deployments (instances) of
+the product. `-paper` is neither: it is not part of the manual and the public site
+never links to it. The evaluation stays in its own repository, separate from `-paper`
+(decided 2026-12-06).
 
-Open: is the agent repo used directly by people (CLI or chat agent), or only as a
-backend of the web UI? If direct, it needs its own tutorial; otherwise a reference page
-is enough.
+Decided (2026-12-06): the web UI is `pg-retrieve-chat`; `pg-retrieve-web` keeps its
+CLAUDE.md meaning (website ingestion source package). `pg-retrieve-agent` is used
+mainly as the backend of `pg-retrieve-chat` and by the evaluation, through its API.
+Other users who connect their own agents use the core's MCP server, not the agent
+repo. So the agent needs a reference page, not a tutorial; the MCP how-to in the core
+manual is the entry point for agent users.
 
 ## 3. Technology facts
 
@@ -103,7 +109,7 @@ Hand-written content to include:
 - MCP: client setup (Claude Desktop, Claude Code), transport, env vars, when to use
   each tool and in what order, example prompts, security notes (what data is exposed,
   whether anything can write).
-- Compatibility table: which versions of `-agent`, `-web` and the deployments work
+- Compatibility table: which versions of `-agent`, `-chat` and the deployments work
   with which `pg-retrieve` version. Record the tested `mcp` and `fastapi` versions.
 
 ## 6. Generated reference (scripts in each owning repo, run in CI)
@@ -137,7 +143,8 @@ Hand-written content to include:
 - MCP: write precise tool descriptions. Models and humans both read them.
 - Docstrings: Google style on all public functions and classes.
 - Treat the OpenAPI schema as the contract between `pg-retrieve` and
-  `pg-retrieve-web`; a schema change should fail CI in the web repo.
+  `pg-retrieve-agent`, and the agent's API as the contract with `pg-retrieve-chat`;
+  a schema change should fail CI in the consuming repo.
 - Each repo gets a `CLAUDE.md` saying where its docs live and which script regenerates
   its reference.
 
@@ -175,7 +182,7 @@ Moves (GitHub "Transfer ownership", which redirects old URLs). Done 2026-12-05; 
 | `pg-retrieve-delphi` | private | local remote (no account names in the repo) |
 | `pg-retrieve-mbi` | private | local remote (no account names in the repo) |
 
-`pg-retrieve-agent`, `-web`, `-chat`, `-wiki` and `-docs` are created in the
+`pg-retrieve-agent`, `-chat`, `-web`, `-wiki`, `-docs` and `-paper` are created in the
 organisation directly. Other DELPHI repositories (`delphi-nanoaod`, ...) are not part
 of this move.
 
@@ -191,8 +198,9 @@ Setup checklist:
 5. Licence: MIT or Apache 2.0 for the product repos. Add `LICENSE` and a
    `CITATION.cff` to each. Check whether any funder (for example FWF) expects
    open-source release or acknowledgement text.
-6. Visibility: public for `pg-retrieve`, `-agent`, `-web`, `-docs`. Keep
-   `pg-retrieve-mbi` private (or on institute infrastructure). Check the licence of
+6. Visibility: public for `pg-retrieve`, `-agent`, `-chat`, `-docs`. Keep
+   `pg-retrieve-mbi` private (or on institute infrastructure) and `pg-retrieve-paper`
+   private. Check the licence of
    the corpus before publishing anything in `pg-retrieve-delphi`. Never commit
    credentials, hostnames or internal documents to a public repo.
 7. Transfer existing repos with GitHub's "Transfer ownership" (keeps issues and
@@ -226,14 +234,15 @@ Facts found when the brief was recorded; nothing was changed because of them.
 1. **Repository names conflict with CLAUDE.md.** The brief calls the web UI
    `pg-retrieve-web`. CLAUDE.md uses `pg-retrieve-web` for the *website ingestion*
    source package (websites to Markdown) and `pg-retrieve-chat` for the chat UI on
-   top of `pg-retrieve-agent`. One of the two must change before either name is used
-   in URLs, config or the docs site. Open.
+   top of `pg-retrieve-agent`. Resolved 2026-12-06: the web UI is `pg-retrieve-chat`
+   (section 2).
 2. **Remotes.** `pg-retrieve` is public (moved to `mbi-ai-dev` on 2026-12-05); `pg-retrieve-delphi` and
    `pg-retrieve-mbi` exist and are private. `pg-retrieve-agent`, `pg-retrieve-web`,
-   `pg-retrieve-chat` and `pg-retrieve-docs` do not exist yet.
+   `pg-retrieve-chat`, `pg-retrieve-docs` and `pg-retrieve-paper` do not exist yet.
 3. **`/ui/*` lives in the core.** The core serves its own `/ui/me` page and
    `/ui/config` (spec 1.12) for sign-in and personal tokens; the brief assigns `/ui/*`
-   to the web UI's contract. Excluding `/ui/*` from the public OpenAPI schema (section
+   to the web UI's contract; with the UI in `pg-retrieve-chat`, its contract is the
+   agent's API instead. Excluding `/ui/*` from the public OpenAPI schema (section
    6) fits either way.
 4. **Licence.** `pg-retrieve` is already Apache 2.0, with `NOTICE` naming the Austrian
    Academy of Sciences as copyright holder. There is no `CITATION.cff` yet.

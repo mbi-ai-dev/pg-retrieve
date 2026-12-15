@@ -33,12 +33,16 @@ package, so that anyone can deploy just the hybrid search:
   the service through MCP and HTTP, with conversation state, context management and a
   rights-aware output guard. Offers the OpenAI Responses API (server-side state and
   tools, typed events) and Chat Completions for compatibility, with a bearer token.
-  Passes the caller's token on to the core.
+  Passes the caller's token on to the core. Used mainly by pg-retrieve-chat and by the
+  evaluation; other users connect their own agents to the core's MCP server.
 - **pg-retrieve-chat** (separate repository, planned): the general chat UI on top of
   pg-retrieve-agent: sign-in, conversations, streaming display, citations. Corpus
   specifics of both are configuration from a deployment package. AMALDI is the DELPHI
   deployment: `pg-retrieve-delphi` plus the packages above. Notes:
   `docs/amaldi-agent-design-notes.md`.
+- **pg-retrieve-paper** (separate private repository, planned): the publication about
+  the system. Not part of the product or the manual. The evaluation stays in its own
+  repository.
 - **pg-retrieve-wiki** (separate repository, not started): typed links with attributes, document
   elements, embeds, staleness and agent editing tools, for a wiki that quotes its
   sources, with domain plugins such as `pg-retrieve-wiki-hep`. It owns its own schema (`wiki.*`)
