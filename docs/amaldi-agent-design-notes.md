@@ -25,6 +25,7 @@ section 8.6). Section 1 says which requirement lands where.
 | `rights: cc-by / cc0 / publisher / unknown` in the sidecar | `pg-retrieve-delphi` profile | a metadata field declared in the DELPHI profile (spec 7), returned with hits and usable as a filter. The core does not interpret it |
 | Output guard (n-gram overlap, truncate verbatim runs over about 20 to 25 words) | AMALDI agent loop | **out of scope for the core**, which already excludes licensing enforcement (CLAUDE.md). Needs the licence field on every hit and the chunk text, both of which the core returns |
 | Public Quartz site from GitLab Pages CI | AMALDI repository | outside pg-retrieve |
+| Chat UI and MCP server open to eduGAIN accounts, from outside CERN | `pg-retrieve-chat`, `pg-retrieve-agent`, and the core for MCP | section 5 below |
 | Tracing of the agent loop: model calls, tool calls, context changes, guard decisions | `pg-retrieve-agent` | section 4 below; the core continues the trace (spec 15.2) |
 | Evaluation (multi-hop DELPHI questions, full context against lag-by-one clearing and pointer re-fetch) | the evaluation repository | not here (CLAUDE.md "Evaluation lives in a separate repo"). The per-request stage switches and `/info` already serve it |
 
@@ -206,3 +207,55 @@ evaluation and the chat UI can show or record it.
 - **Evaluation.** The Responses API already returns tool calls and their results as
   typed output items; the evaluation reads the loop from there and keeps the trace id
   for looking deeper. Traces are for diagnosis, not the evaluation's data source.
+
+## 5. Audience and access (decided 2026-12-15)
+
+AMALDI will be open to everyone with an eduGAIN account, signing in through CERN SSO, and
+reachable from outside CERN. eduGAIN joins thousands of universities and research
+institutes, so the audience is close to any academic, not the DELPHI collaboration. A
+sign-in says who someone is, not that they are entitled to a document.
+
+- **The chat UI and the MCP server face the Internet.** Users outside CERN can also connect
+  their own agents to the core's MCP server. The agent's API and the rest of the core's
+  HTTP API (ingest, indexes, grants) stay reachable from CERN networks only. On PaaS a
+  route's visibility is set per route, and a route can be limited to a path, so `/mcp`
+  gets a public route of its own. Not tried yet.
+- **No anonymous use**, as in the core (spec 1.2).
+- **The PaaS trial is not affected.** It stays limited to CERN, with pg-retrieve's own
+  tokens and test documents.
+
+Open before AMALDI is opened:
+
+1. **`read` for every signed-in user.** A new user sees no collection until a grant
+   reaches them or a group of theirs, and the core has no group of all signed-in users.
+   First option: a role that the CERN application portal gives to every eduGAIN account,
+   read from `cern_roles` by the `claim` group source (spec 1.4) and granted `read`; no
+   code change. Otherwise a built-in group per issuer in the core, spec first. To check:
+   that CERN SSO admits eduGAIN accounts to an application, at which assurance level, and
+   that `cern_upn` is present and unique for them.
+2. **Document rights in the chat.** Texts marked `publisher` or `unknown` are shown only as
+   snippets and pointers (section 2, "Licensing and copyright"), so the output guard must
+   work before the opening, not after it. It must cover everything the UI can show,
+   including tool results and source views, not only the answer. Many documents are still
+   `unknown`. To confirm with the Data Preservation Board: that answering this audience
+   from restricted texts is covered by the text-and-data-mining argument.
+3. **Document rights over MCP.** The output guard does not help here: the core returns
+   stored text in full (`get_document`, `get_chunk`, resources) and does not interpret
+   `rights`. Two ways, not decided:
+   - Separate collections by rights, with eduGAIN users granted `read` only on those with
+     `cc-by` and `cc0` documents. Needs no change in the core. But the chat passes the
+     user's own token on, so it could not answer these users from restricted texts
+     either.
+   - A rule in the core that returns only snippets and metadata of a document unless its
+     `rights` allow more. Keeps one collection and serves chat and MCP alike, but the core
+     would then enforce licensing, which is out of its scope today (CLAUDE.md). Spec
+     first.
+4. **Sign-in for MCP clients.** They need a bearer token. Today that is a personal token
+   made on `/ui/me`, so that page and the endpoints it calls must be public too, or the
+   chat UI offers the tokens. To check: what the common MCP clients accept for remote
+   servers, and whether OAuth for MCP is worth adding.
+5. **Limits per user.** Every question costs several calls to the shared AI gateway, and an
+   MCP search at least one for the query's embedding. Needed: a limit per user and a total
+   for the deployment, in `pg-retrieve-agent` for the chat and in the core for MCP, where
+   a limit per principal is specified (spec 4.7) but not implemented. To ask the gateway team: whether a service may use it on behalf of
+   users outside CERN, and which quota a dedicated team gets.
