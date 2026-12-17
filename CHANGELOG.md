@@ -1,3 +1,9 @@
+## v0.2.1 (2026-12-18)
+
+### Fix
+
+- use a schema name PostgreSQL can create
+
 ## v0.2.0 (2026-12-06)
 
 ### Feat
