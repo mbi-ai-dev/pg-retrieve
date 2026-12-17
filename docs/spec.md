@@ -2034,7 +2034,10 @@ ones still answer (10.3). Searches, `get_chunk` and `outline` read through that 
 
 ### 9.4 Schema and migrations
 
-- **One schema.** All core tables live in `database.schema` (default `pg_retrieve`).
+- **One schema.** All core tables live in `database.schema` (default `retrieve`). A
+  name starting with `pg_` is refused, in the configuration and in `--schema`:
+  PostgreSQL reserves that prefix for system schemas, so `CREATE SCHEMA` fails. (Up to
+  v0.2.0 the default was `pg_retrieve`, which therefore never worked; found 2026-12-18.)
   Migration files never name it: the runner sets `search_path` to the schema, then
   `public`, where extensions usually live. Packages migrate only their own schemas (8.2).
 - **Files.** Numbered plain SQL files shipped in the package,
@@ -3574,7 +3577,7 @@ server:
   log_format: json                    # or text
 
 database:
-  schema: pg_retrieve                 # the service's own schema (9.2)
+  schema: retrieve                    # the service's own schema (9.2, 9.4); not pg_*
   migrate: auto                       # or check: refuse to start with pending migrations (9.4)
   pool_min: 1
   pool_max: 10

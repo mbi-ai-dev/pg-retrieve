@@ -27,6 +27,21 @@ def test_migrate_applies_everything_once(conn: psycopg.Connection, schema: str) 
     assert migrations.migrate(conn, schema) == []
 
 
+def test_default_schema_can_be_created(conn: psycopg.Connection) -> None:
+    """The default of database.schema works on PostgreSQL (9.4): pg_* would not."""
+    from pg_retrieve.config import load_config
+
+    name = load_config({}).database.schema_
+    exists = conn.execute("SELECT 1 FROM pg_namespace WHERE nspname = %s", (name,)).fetchone()
+    if exists:
+        pytest.skip(f"the test database already has a schema {name}")
+    try:
+        migrations.migrate(conn, name)
+        assert migrations.status(conn, name).current
+    finally:
+        conn.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(name)))
+
+
 def test_tables_live_in_the_schema_only(conn: psycopg.Connection, schema: str) -> None:
     migrations.migrate(conn, schema)
     tables = {

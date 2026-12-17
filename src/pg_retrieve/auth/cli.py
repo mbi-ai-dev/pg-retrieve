@@ -16,7 +16,7 @@ from psycopg import AsyncConnection, sql
 
 from pg_retrieve.auth import store
 from pg_retrieve.auth.model import LOCAL_SUBJECT, Role, valid_pattern
-from pg_retrieve.config import Config, ConfigError, load_config
+from pg_retrieve.config import Config, ConfigError, load_config, schema_argument
 
 ROLES = ["read", "write", "admin"]
 
@@ -29,7 +29,7 @@ def add_parser(sub: Any) -> None:
         "Connects with --dsn or the libpq variables.",
     )
     auth.add_argument("--dsn", default="", help="libpq connection string; default: environment")
-    auth.add_argument("--schema", help="overrides database.schema")
+    auth.add_argument("--schema", type=schema_argument, help="overrides database.schema")
     cmd = auth.add_subparsers(dest="auth_command", required=True)
 
     p = cmd.add_parser("principal", help="create, disable or enable a local principal")

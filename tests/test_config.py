@@ -35,7 +35,7 @@ def write(tmp_path: Path, text: str) -> dict[str, str]:
 
 def test_defaults_need_nothing() -> None:
     cfg = load_config({})
-    assert cfg.database.schema_ == "pg_retrieve"
+    assert cfg.database.schema_ == "retrieve"
     assert cfg.search.rrf.k == 60
     assert cfg.auth.groups == [StaticGroups(source="static")]
     assert not cfg.search.expand.enabled
@@ -252,3 +252,26 @@ def test_example_file_is_valid() -> None:
     assert cfg.index.defaults.embedding == "gemma"
     assert cfg.models.chat["small"].model == "small-chat"
     assert cfg.secret_names() == ["PGR_MODEL_API_KEY"]
+
+
+@pytest.mark.parametrize("name", ["pg_retrieve", "pg_x", "Retrieve", "1abc", "a-b", ""])
+def test_schema_names_postgresql_cannot_create_are_refused(name: str) -> None:
+    with pytest.raises(ConfigError, match="schema"):
+        load_config({"PGR_DATABASE__SCHEMA": name})
+
+
+@pytest.mark.parametrize("name", ["retrieve", "pgr", "my_pg_retrieve", "_x1"])
+def test_valid_schema_names(name: str) -> None:
+    assert load_config({"PGR_DATABASE__SCHEMA": name}).database.schema_ == name
+
+
+@pytest.mark.parametrize("command", [["migrate", "--check"], ["auth", "grants"]])
+def test_schema_option_refuses_reserved_names(
+    command: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    from pg_retrieve.cli import main
+
+    with pytest.raises(SystemExit) as exc:
+        main([command[0], "--schema", "pg_retrieve", *command[1:]])
+    assert exc.value.code == 2
+    assert "reserves the prefix pg_" in capsys.readouterr().err
