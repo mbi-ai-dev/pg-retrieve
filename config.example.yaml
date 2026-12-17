@@ -4,7 +4,7 @@
 # The database connection comes from the libpq variables (PGHOST, PGUSER, PGPASSWORD, ...).
 
 database:
-  schema: pg_retrieve
+  schema: retrieve                  # PostgreSQL reserves names starting with pg_
   migrate: check                    # production: migrate with `pg-retrieve migrate` first
 
 auth:

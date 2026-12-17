@@ -11,7 +11,7 @@ from pg_retrieve.auth import cli as auth_cli
 from pg_retrieve.client import check as check_cli
 from pg_retrieve.client import fill as fill_cli
 from pg_retrieve.client import ingest as ingest_cli
-from pg_retrieve.config import ConfigError, load_config, missing_secrets
+from pg_retrieve.config import ConfigError, load_config, missing_secrets, schema_argument
 from pg_retrieve.db import migrations
 
 
@@ -25,7 +25,7 @@ def main(argv: list[str] | None = None) -> int:
         "and migrates the schema database.schema of the configuration.",
     )
     mig.add_argument("--dsn", default="", help="libpq connection string; default: environment")
-    mig.add_argument("--schema", help="overrides database.schema")
+    mig.add_argument("--schema", type=schema_argument, help="overrides database.schema")
     mig.add_argument("--check", action="store_true", help="only report pending migrations")
     sub.add_parser(
         "serve",

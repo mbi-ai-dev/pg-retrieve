@@ -57,16 +57,43 @@ class ServerConfig(Section):
     log_format: Literal["json", "text"] = "json"
 
 
+SCHEMA_NAME = re.compile(r"^[a-z_][a-z0-9_]*$")
+
+
+def check_schema_name(name: str) -> str:
+    """A schema name the service can create (9.4), or ValueError."""
+    if not SCHEMA_NAME.match(name):
+        raise ValueError(f"invalid schema name {name!r}: lower-case letters, digits and _")
+    if name.startswith("pg_"):
+        raise ValueError(f"invalid schema name {name!r}: PostgreSQL reserves the prefix pg_")
+    return name
+
+
+def schema_argument(name: str) -> str:
+    """argparse type for --schema: the same rule as the configuration."""
+    import argparse
+
+    try:
+        return check_schema_name(name)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+
+
 class DatabaseConfig(Section):
     """The connection itself comes from the libpq variables (14.2)."""
 
-    schema_: str = Field("pg_retrieve", alias="schema", pattern=r"^[a-z_][a-z0-9_]*$")
+    schema_: str = Field("retrieve", alias="schema")
     migrate: Literal["auto", "check"] = "auto"
     pool_min: int = Field(1, ge=0)
     pool_max: int = Field(10, ge=1)
     statement_timeout_ms: int = Field(30000, ge=0)
 
     model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
+
+    @field_validator("schema_")
+    @classmethod
+    def _schema(cls, v: str) -> str:
+        return check_schema_name(v)
 
     @model_validator(mode="after")
     def _pool(self) -> DatabaseConfig:
