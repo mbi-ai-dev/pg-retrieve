@@ -41,7 +41,7 @@ models:
       endpoint: gateway
       model: embeddinggemma-300m
       repository: google/embeddinggemma-300m
-      revision: unverified            # what the compatibility check matched (14.9)
+      revision: 57c266a740f537b4dc058e1b0cda161fd15afa75  # matched by embed-check 2026-12-19 (14.9)
       dimension: 768
       query_prefix: "task: search result | query: "
       document_prefix: "title: {title} | text: "

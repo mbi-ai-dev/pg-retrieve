@@ -243,6 +243,30 @@ Tesla T4 (driver 590.48.01).
   vLLM fails without one, so `HOME` points to a volume.
 - Users cannot list nodes. The T4 label is `nvidia.com/gpu.product: Tesla-T4`.
 
+### Compatibility check and fill (2026-12-19)
+
+The pod of `deploy/gpu-worker/pod.yaml` (vLLM v0.35.0, the same model commit, worker
+image `pg-retrieve:0.2.1`) on node `ml-004-t4-01`, against pg-retrieve 0.2.1 on OpenShift
+PaaS with the gateway's `embeddinggemma-300m` as the index's model. Collection
+`test/gpu-trial`, three synthetic documents.
+
+- **`pg-retrieve embed-check test/gpu-trial default --json`:** passed. Lowest cosine
+  0.9999999999992 for documents and 0.9999999999989 for queries (threshold 0.99),
+  `nearest_agree` 1.0, fingerprint `c9e05b935da6ce14`. Three samples, as many as the
+  index had documents.
+- **`pg-retrieve fill test/gpu-trial gemma-t4 --limit 20`** into an index created with
+  `fill: "none"`: the check again (cosine 1.000000), then 3 documents filled, 0 failed,
+  in 1.9 s. Too little text for a throughput figure; the 2026-12-15 figure above stands.
+- **Same search results:** a query on `default` (gateway vectors) and on `gemma-t4`
+  (vLLM vectors) returns the same chunks in the same order, vector scores equal to
+  about 1e-6.
+- **Network:** the worker pod on ml.cern.ch reached the PaaS route
+  (`*.app.cern.ch`, limited to CERN ranges); the PaaS pod reached DBOD and
+  `aigw.cern.ch`.
+- **Token:** a token with a role ceiling and collection pattern has no
+  service-administrator powers (`docs/spec.md` 1.3), so its principal needs a grant on
+  the collection, here `write` on `test/*`.
+
 ## registry.cern.ch: pull-through image cache (checked 2026-12-15)
 
 Harbor, with public proxy projects for `docker.io`, `ghcr.io`, `quay.io`, `gcr.io`,
@@ -253,7 +277,9 @@ full upstream name. Anonymous manifest requests from lxplus succeeded for:
   Docker Hub (`sha256:626d4b15...`).
 - `registry.cern.ch/ghcr.io/mbi-ai-dev/pg-retrieve:0.2.0`.
 
-Not yet tested: a pull from an ml.cern.ch or PaaS node.
+Pulls from nodes work (2026-12-19): `registry.cern.ch/docker.io/vllm/vllm-openai:v0.35.0`
+on an ml.cern.ch node, `registry.cern.ch/ghcr.io/mbi-ai-dev/pg-retrieve:0.2.1` on both an
+ml.cern.ch and a PaaS node.
 
 ## MONIT: telemetry (docs read 2026-11-29)
 
