@@ -80,9 +80,17 @@ section 8.6). Section 1 says which requirement lands where.
 - Journal papers: full text only in the private repository and index; RAG use under the
   EU text-and-data-mining exception (section 42h UrhG, DSM Directive Art. 3 for research
   organisations); no public redistribution.
-- DELPHI public Notes: aim for a formal release (for example CC-BY) via the Data
-  Preservation Board. Private Notes are excluded.
-- Theses: per-item or author consent. Own wiki text: CC-BY 4.0.
+- DELPHI Notes: released under CC0 by the DELPHI data preservation, re-use, and open
+  access policy (12 March 2024, endorsed by the collaboration board, DOI
+  10.7483/OPENDATA.DELPHI.0X8O.FBUH), section 3: "Various internal DELPHI notes and
+  manuals, that are required for the understanding of data are also released under the
+  terms of the CC0 waiver" on CDS. It covers notes and manuals, not publications, theses
+  or talks; whether "various" means every note on CDS is a question for the DELPHI data
+  preservation board. It asks for credit to the collaboration. Private Notes are excluded.
+- Theses: per-item or author consent.
+- Own wiki text (the cards and the pages generated from them): CC0 (decided 2026-12-20,
+  changed from CC-BY 4.0), in line with the DELPHI policy and CERN's convention for
+  metadata. Credit is requested, not required.
 - Output guard in code, not only in the prompt: n-gram overlap between answer and source
   chunks; truncate or replace verbatim runs above about 20 to 25 words from non-open
   sources. The prompt also says: paraphrase, quote restricted sources only briefly with
