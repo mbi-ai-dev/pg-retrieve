@@ -3401,7 +3401,7 @@ In increasing priority:
    (`api_key_secret: PGR_MODEL_API_KEY`), never by value.
 
 The database connection also honours the libpq variables (`PGHOST`, `PGPORT`, `PGUSER`,
-`PGDATABASE`, `PGPASSWORD`, `PGSSLMODE`), so the same `.env` serves `psql`, the skills
+`PGDATABASE`, `PGPASSWORD`, `PGSSLMODE`), so the same environment file serves `psql`, the skills
 and the service.
 
 ### 14.3 Models
