@@ -144,6 +144,42 @@ section 8.6). Section 1 says which requirement lands where.
   mining or use with AI tools, and whose lawful access counts when the service runs at
   CERN but answers eduGAIN users elsewhere. Ask the CERN library before such papers are
   loaded for the public site. General reading, not legal advice.
+- Publisher terms for text and data mining (read 2026-12-20 on the publishers' own pages;
+  none shows a date or version except where noted). They bind content obtained under the
+  publisher's licence, for example a journal PDF fetched with a subscription; a CERN
+  preprint from CDS takes its rights from the CDS record instead. In the EU, a contract
+  term that conflicts with the research exception (DSM Directive Art. 3) is unenforceable
+  (Art. 7(1)), and a publisher's machine-readable "TDM reservation" is the opt-out of
+  Art. 4, which does not touch Art. 3. CERN is in Switzerland, where the EU rules do not
+  apply; whether URG Art. 24d yields to contract terms is not known.
+  - Elsevier (Phys. Lett. B, Nucl. Instrum. Meth., Phys. Rep.): subscribers may text-mine
+    for non-commercial research through a personal API key and a click-through licence.
+    Outputs: snippets of at most 200 characters per article, each with a DOI link back,
+    no commercial use. Not allowed under the licence: sharing the corpus ("personal to
+    you"), substantially retaining or redistributing it, derivative works of it. AI, LLMs
+    and retrieval are not mentioned.
+  - APS (Physical Review): no text-mining route for articles, only research datasets of
+    metadata and citations on request. The terms of use (December 2017) forbid
+    systematic download without written permission; quoting excerpts needs permission.
+    No AI clause. Accepted manuscripts may go on arXiv, but not under a Creative Commons
+    licence, so they are `publisher` there too.
+  - Springer Nature (Z. Phys. C, Eur. Phys. J. C, JHEP, Nature): text mining of
+    subscribed content is included in institutional subscriptions for non-commercial
+    research, with copies on an internal server for the duration of a project and no
+    access for third parties. Its TDM reservation policy "explicitly reserves all rights
+    in the Content for any kind of text-and-data-mining" and for any "development,
+    training, programming, improving or enriching" of AI systems; inquiries go to
+    datasolutions@springernature.com. Open-access content follows its licence.
+  - SCOAP3 makes many HEP articles CC BY since 2014 (among them Phys. Lett. B, Eur. Phys.
+    J. C and JHEP, and some Physical Review articles later); which journals and years,
+    to verify on the SCOAP3 site. Almost all DELPHI papers predate it.
+  - Practice for AMALDI: convert and cite the open version wherever one exists (CERN
+    preprints, arXiv, SCOAP3). For papers with only a publisher text: `publisher`, read by
+    our agent under the statutory research exception, never shown as text, outputs at
+    most 200 characters of verbatim text per article (Elsevier's limit, used for every
+    publisher) with a DOI link. Ask the CERN library about its agreements with these
+    publishers before such papers reach the public site. General reading of public
+    pages, not legal advice.
 - Preprints and published versions (2026-11-29). Many DELPHI papers exist as a CERN
   preprint (CERN-PPE, CERN-EP), often on arXiv, and as a journal article. The pointer
   always names the version of record (journal reference and DOI) and says which version
