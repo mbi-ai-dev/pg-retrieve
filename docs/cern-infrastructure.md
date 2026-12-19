@@ -275,9 +275,8 @@ CERN SSO login.
 - **Default:** a project's URL is `<project>.app.cern.ch`; with several services,
   `<service>-<project>.app.cern.ch`.
 - **Standard domains:** a route's host may be any name under `app.cern.ch`,
-  `web.cern.ch` or `docs.cern.ch` that is not already used or reserved. The rules for
-  allowed names are those of project creation (a separate page, not read yet). Saving a
-  route whose host is taken fails. The docs do not say how the three domains differ.
+  `web.cern.ch` or `docs.cern.ch` that is not already used or reserved. Saving a route whose
+  host is taken fails. The docs do not say how the three domains differ.
 - **Certificate:** the default certificate covers `*.app.cern.ch`, `*.web.cern.ch` and
   `*.docs.cern.ch`; nothing to do for those.
 - **Other domains:** an existing `*.cern.ch` name (only to keep a name when moving to
@@ -293,8 +292,6 @@ CERN SSO login.
 The pg-retrieve deployments follow `<service>-<project>`: `search-delphi-amaldi` and
 `search-mbi-chat` under `app.cern.ch` (since 2026-12-20), leaving the bare project names
 for the chat. A route's DNS entry appeared about a minute after `oc apply`.
-
-Still to read: the naming rules of project creation, which also govern route host names.
 
 ### Network visibility (docs read 2026-12-20)
 
