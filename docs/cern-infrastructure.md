@@ -267,6 +267,62 @@ PaaS with the gateway's `embeddinggemma-300m` as the index's model. Collection
   service-administrator powers (`docs/spec.md` 1.3), so its principal needs a grant on
   the collection, here `write` on `test/*`.
 
+## OpenShift PaaS: application URLs (docs read 2026-12-20)
+
+From the PaaS docs page "Application URLs" on https://paas.docs.cern.ch/, which needs a
+CERN SSO login.
+
+- **Default:** a project's URL is `<project>.app.cern.ch`; with several services,
+  `<service>-<project>.app.cern.ch`.
+- **Standard domains:** a route's host may be any name under `app.cern.ch`,
+  `web.cern.ch` or `docs.cern.ch` that is not already used or reserved. The rules for
+  allowed names are those of project creation (a separate page, not read yet). Saving a
+  route whose host is taken fails. The docs do not say how the three domains differ.
+- **Certificate:** the default certificate covers `*.app.cern.ch`, `*.web.cern.ch` and
+  `*.docs.cern.ch`; nothing to do for those.
+- **Other domains:** an existing `*.cern.ch` name (only to keep a name when moving to
+  PaaS) or an external domain (`*.cern`, `*.io`, ...) needs a ticket to the PaaS Service
+  Element, and then a certificate from Let's Encrypt with the route annotation
+  `kubernetes.io/tls-acme: "true"`. That works even for a route that is not visible from
+  the Internet; Let's Encrypt's weekly limits for `cern.ch` can delay it.
+- **SSO depends on the host:** after a host change, the CERN authentication setup has to be
+  redone. Settle the names before registering an application for SSO.
+- **Staging cluster** (https://paas-stg.cern.ch): domains `apptest.cern.ch` and
+  `webtest.cern.ch`, never visible outside CERN, no Let's Encrypt.
+
+The pg-retrieve deployments follow `<service>-<project>`: `search-delphi-amaldi` and
+`search-mbi-chat` under `app.cern.ch` (since 2026-12-20), leaving the bare project names
+for the chat. A route's DNS entry appeared about a minute after `oc apply`.
+
+Still to read: the naming rules of project creation, which also govern route host names.
+
+### Network visibility (docs read 2026-12-20)
+
+From the PaaS docs page "Network visibility", same site.
+
+- **Default:** a new route is reachable from CERN networks only; connections from outside
+  are dropped. The docs give this as time to finish the setup, "such as protecting it with
+  login", before going on the Internet.
+- **The annotation** `haproxy.router.openshift.io/ip_whitelist` controls it:
+  - not set: the platform inserts the CERN ranges (`2001:1458::/32 2001:1459::/32
+    FD01:1458::/32 FD01:1459::/32 10.0.0.0/8 100.64.0.0/10 128.141.0.0/16 128.142.0.0/16
+    137.138.0.0/16 172.16.0.0/12 188.184.0.0/15 192.16.155.0/24 192.16.165.0/24
+    192.91.242.0/24 192.168.0.0/16 194.12.128.0/18`);
+  - empty string `""`: no restriction, any client on the Internet;
+  - removed: the default comes back, so a route is only open while the annotation is
+    present and empty.
+- **Commands:** `oc annotate route/<name> haproxy.router.openshift.io/ip_whitelist='' --overwrite`
+  opens a route; `oc annotate route/<name> haproxy.router.openshift.io/ip_whitelist-`
+  closes it again. The web console does the same under Edit Annotations.
+- **No approval** is mentioned for opening a single route. Making Internet the default
+  for every new route of a project needs a ticket to the PaaS Service Element.
+- **Other router options:** the same annotations configure timeouts and rate limiting
+  (OKD documentation), which per-user limits on a public route could use.
+
+The pg-retrieve deployments keep the default. Opening one is a decision recorded in its
+deployment package; for AMALDI it waits for sign-in through CERN SSO and the rights rules
+of `docs/amaldi-agent-design-notes.md` section 5.
+
 ## registry.cern.ch: pull-through image cache (checked 2026-12-15)
 
 Harbor, with public proxy projects for `docker.io`, `ghcr.io`, `quay.io`, `gcr.io`,
