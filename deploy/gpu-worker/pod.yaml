@@ -20,10 +20,10 @@ spec:
                                       # kubectl get nodes -L nvidia.com/gpu.product
   containers:
     - name: vllm
-      image: docker.io/vllm/vllm-openai:v0.0.0  # CHANGE: pin a release (README.md step 2)
+      image: registry.cern.ch/docker.io/vllm/vllm-openai:v0.35.0  # CHANGE: pin a release (README.md step 2)
       args:
         - --model=google/embeddinggemma-300m
-        - --revision=main                       # CHANGE: the commit of the index's model entry
+        - --revision=57c266a740f537b4dc058e1b0cda161fd15afa75  # CHANGE: the commit of the index's model entry
         - --served-model-name=embeddinggemma-300m  # the entry's `model`: fill's default
         - --runner=pooling                      # an embedding model, /v1/embeddings
         - --dtype=float32                       # T4 has no bfloat16; EmbeddingGemma is
@@ -57,7 +57,7 @@ spec:
         - {name: shm, mountPath: /dev/shm}
 
     - name: worker
-      image: ghcr.io/mbi-ai-dev/pg-retrieve:0.2.0  # CHANGE: the service's version
+      image: registry.cern.ch/ghcr.io/mbi-ai-dev/pg-retrieve:0.2.1  # CHANGE: the service's version
       command: ["sleep", "infinity"]              # driven with kubectl exec
       env:
         - name: PG_RETRIEVE_EMBED_URL
