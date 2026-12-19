@@ -16,13 +16,21 @@ Base directory `$DELPHI_KB_EOS` = `/eos/user/l/liko/delphi-knowledge-base`.
 | `md/authors.jsonl` | author lists |
 | `docling/<category>/<year>/<id>__<src>.json.gz` | Docling JSON per document, with page provenance per text item |
 | `pdf/<category>/<year>/<id>__<src>.pdf` | source PDFs |
-| `wiki/docs/<category>/<year>/<id>.md` | one wiki page per document (4,515, includes documents without full text) |
-| `wiki/{topics,detector,software,timeline}/` | LLM synthesis pages |
+| `wiki/docs/<category>/<year>/<id>.md` | one wiki page per document (4,515, includes documents without full text), generated from the card: frontmatter with `md_path` and `pdf` of the original, one-line summary, summary, links as `[[id]]` |
+| `wiki/{index.md,categories,years,series}/` | generated navigation pages: lists of links per category, year and note series |
+| `wiki/taxonomy.yml` | the controlled vocabulary of the cards (topics, detectors, ...), one page slug per term |
 | `wiki-cards/<id>.json` | LLM card per document: summary, topics, detectors, software, datasets, measurements |
 | `qmd/{gemma,qwen}.sqlite` | the existing qmd indexes, 1.1 GB and 1.3 GB |
 
 Documents per category: notes 1,556, conference 907, publications 458, theses 318,
-other 32, reviews 6. Document ids are `delphi-<yyyy>-<nnn>-<series>-<nnn>` for notes and
+other 32, reviews 6. Wiki pages per category (`wiki/index.md`): notes 2,058, conference
+1,359, publications 549, theses 391, other 149, reviews 9; the 1,238 more than the
+Markdown are catalogue entries without full text.
+
+The synthesis pages planned per taxonomy term (`wiki/topics/`, `detector/`, `software/`,
+`timeline/`) do not exist yet (checked 2026-12-20): the topics section of `wiki/index.md`
+is empty, and only the vocabulary in `taxonomy.yml` is there. The wiki keeps no manifest
+of its pages, so an ingestion chain that may not walk the tree needs one first. Document ids are `delphi-<yyyy>-<nnn>-<series>-<nnn>` for notes and
 `ins<recid>` or `cds<recid>` otherwise. They are stable and should be pg-retrieve's
 document ids.
 
