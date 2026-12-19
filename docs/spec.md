@@ -3757,13 +3757,16 @@ replaced by these when the configuration is implemented.
 2. **Fingerprint of gateway models.** The gateway does not document the revision,
    pooling or normalisation it serves (`docs/cern-infrastructure.md`). Until it does, the
    `repository` and `revision` of a gateway model are what the compatibility check
-   matched, recorded by hand.
+   matched, recorded by hand. For `embeddinggemma-300m` that is commit `57c266a7`
+   (2026-12-19).
 3. **Several instances.** Configuration is per instance. Whether two instances sharing a
    database must have the same `models` and `index` sections, and how that is checked,
    is open until a deployment runs more than one.
 4. **vLLM on a T4.** The Turing, float32 and throughput questions were answered on
-   2026-12-15 (`docs/cern-infrastructure.md`, "vLLM on a T4"); the KServe and PaaS
-   questions remain. To check before the worker is built: that the vLLM version deployed
+   2026-12-15 (`docs/cern-infrastructure.md`, "vLLM on a T4"), and on 2026-12-19 a
+   worker pod passed `embed-check` and `fill` against a service on PaaS, with cosines
+   above 0.99999 for float32 serving against the gateway; the KServe question and
+   whether PaaS can reach a model served on ml.cern.ch remain. To check before the worker is built: that the vLLM version deployed
    still supports Turing GPUs and with which attention backend; that EmbeddingGemma,
    which is documented as unreliable in float16, runs in float32 on a T4 (the T4 has no
    bfloat16) and at what throughput; whether KServe's Hugging Face runtime on ml.cern.ch

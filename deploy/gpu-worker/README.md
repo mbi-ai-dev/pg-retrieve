@@ -27,8 +27,10 @@ A run of the vLLM container alone on ml.cern.ch (2026-12-15, vLLM v0.35.0, model
 4. **Prompts.** The gateway's vectors equal this server's for the same input, so the
    gateway adds no prompts of its own.
 
-Still open, because they need a running pg-retrieve service: `embed-check`, `fill`, and
-the two containers together in one pod.
+The full pod against a running service (2026-12-19, pg-retrieve 0.2.1) settled the rest:
+`embed-check` passed and `fill` filled an index whose search results equal those of the
+gateway's vectors. Details are in `docs/cern-infrastructure.md`, "Compatibility check and
+fill". Throughput on real documents is still to be measured with a larger `fill`.
 
 ## Steps
 
@@ -48,8 +50,8 @@ the two containers together in one pod.
    - The GPU node label. List it with `kubectl get nodes -L nvidia.com/gpu.product`.
    - A pinned `vllm/vllm-openai` release.
    - The model `revision`. It must be the commit in the index's model entry, because the
-     revision is part of the fingerprint. The example configuration says `unverified`
-     until a check has matched one (`docs/spec.md` 14.9 item 2).
+     revision is part of the fingerprint. The example configuration has the commit
+     `embed-check` matched on 2026-12-19 (`docs/spec.md` 14.9 item 2).
    - The pg-retrieve image version. Use the service's version: `fill` refuses a client
      whose chunker differs from the service's.
 
