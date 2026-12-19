@@ -117,6 +117,33 @@ section 8.6). Section 1 says which requirement lands where.
   symbol corrections); may contain conversion errors. The PDF is authoritative." The core
   returns stored text unchanged; the agent, the chat UI and the public site add the
   block, and so does the knowledge-base repository if it publishes the files.
+- Access by rights (decided 2026-12-20). Every document is indexed and searchable,
+  whatever its `rights`. What differs is who sees the text:
+  - Our agent (`pg-retrieve-agent`) reads every document in full and answers in its own
+    words; its output guard limits verbatim runs from `publisher` and `unknown` sources
+    and adds attribution for `cc-by`.
+  - Humans in the UI browse the converted Markdown of `cc0` and `cc-by` documents only.
+    For `publisher` and `unknown` they get the metadata, snippets and links.
+  - Every document, open or not, offers a link to the original at its source: the CDS
+    record, arXiv (with version) or the DOI. The UI never serves our own copy of a
+    restricted PDF, which would be redistribution like the Markdown.
+  - A published paper offers both: the preprint to read (arXiv or CDS, as a link) and the
+    DOI link to the publisher's version. The UI says which version the text is, from
+    `text_version`, which the catalogue step still has to record.
+  - Outside agents over MCP get what humans get: full text only of `cc0` and `cc-by`
+    documents (section 5, open point 3, now settled).
+- Papers available only as publisher PDFs (2026-12-20). Some papers have no open preprint;
+  the only text is the journal PDF, readable at CERN through the library's subscriptions.
+  They are `publisher`, not `unknown`: the copyright is known. Handling is the same as
+  for `unknown`: indexed and read by our agent, never offered as text. The basis is not
+  US-style "fair use", which European law does not have, but the text-and-data-mining
+  exceptions for scientific research (EU DSM Directive Art. 3, Austrian UrhG section 42h,
+  Swiss URG Art. 24d since 2020), which allow copies for analysis with lawful access but
+  not making the works available, plus the right of quotation for short cited passages.
+  Open points: whether CERN's subscription licences (or MBI's) restrict text and data
+  mining or use with AI tools, and whose lawful access counts when the service runs at
+  CERN but answers eduGAIN users elsewhere. Ask the CERN library before such papers are
+  loaded for the public site. General reading, not legal advice.
 - Preprints and published versions (2026-11-29). Many DELPHI papers exist as a CERN
   preprint (CERN-PPE, CERN-EP), often on arXiv, and as a journal article. The pointer
   always names the version of record (journal reference and DOI) and says which version
@@ -247,17 +274,22 @@ Open before AMALDI is opened:
    including tool results and source views, not only the answer. Many documents are still
    `unknown`. To confirm with the Data Preservation Board: that answering this audience
    from restricted texts is covered by the text-and-data-mining argument.
-3. **Document rights over MCP.** The output guard does not help here: the core returns
-   stored text in full (`get_document`, `get_chunk`, resources) and does not interpret
-   `rights`. Two ways, not decided:
-   - Separate collections by rights, with eduGAIN users granted `read` only on those with
-     `cc-by` and `cc0` documents. Needs no change in the core. But the chat passes the
-     user's own token on, so it could not answer these users from restricted texts
-     either.
-   - A rule in the core that returns only snippets and metadata of a document unless its
-     `rights` allow more. Keeps one collection and serves chat and MCP alike, but the core
-     would then enforce licensing, which is out of its scope today (CLAUDE.md). Spec
-     first.
+3. **Document rights over MCP** (settled 2026-12-20). The output guard does not help here:
+   the core returns stored text in full (`get_document`, `get_chunk`, resources) and does
+   not interpret `rights`. Two ways were considered: separate collections by rights
+   (no core change, but the chat, which passes the user's token on, could then not
+   answer from restricted texts either), or a rule in the core. Decided: a rule in the
+   core that depends on the caller. A token carries a property that allows the full text
+   of restricted documents; our agent's service token has it, personal tokens of users
+   and outside agents do not. Without it, the reading tools return metadata and snippets
+   for documents whose `rights` are not open (`cc0`, `cc-by`). The open values and the
+   field name come from configuration or the profile, so the core still knows no
+   licence. This moves a piece of licensing into the core, against its present scope
+   (CLAUDE.md): spec first (`docs/spec.md` sections 1 and 4). To settle there: the chat
+   passes the user's token on, so that collection rights stay the user's, yet only the
+   agent may read restricted text in full. The request must carry both, for example the
+   agent's service token acting on behalf of the user, with the user's collections and
+   the agent's full-text property.
 4. **Sign-in for MCP clients.** They need a bearer token. Today that is a personal token
    made on `/ui/me`, so that page and the endpoints it calls must be public too, or the
    chat UI offers the tokens. To check: what the common MCP clients accept for remote
