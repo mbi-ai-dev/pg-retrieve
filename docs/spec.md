@@ -1169,7 +1169,8 @@ than call tools:
 
 Every piece of returned text carries `collection`, `doc_id`, `title`, `version`, `lines`
 (first and last line number), `pages` (first and last page, or `null` when unknown, never
-guessed), `heading_path`, and, for chunks, `chunk_id` and `index`. `outline` also returns
+guessed; where the map has unknown stretches, the narrowest range certain to contain the
+text, 9.2), `heading_path`, and, for chunks, `chunk_id` and `index`. `outline` also returns
 the provenance of the document: how it arrived (ingest or API write), created and updated
 by which principal and token label, when, and, for documents written through
 pg-retrieve-wiki, their declared `sources`. Search hits carry
@@ -1223,8 +1224,10 @@ bodies as these tools (11.7).
   miss is an error that lists the section numbers, or the top-level titles when the
   document has no numbers (4.7).
 - **Pages.** `pages` is `{"from": p, "to": q}`. The range is the text from the start of
-  page `p` to the start of page `q + 1` (or the end), widened to whole lines. A document
-  without a `pages` map (10.7) gives the error `no_pages`.
+  page `p` to the start of page `q + 1` (or the end), widened to whole lines. Where a
+  boundary falls in an unknown stretch (9.2), the range is widened to include the whole
+  stretch, so it holds all text that may be on those pages. A document without a `pages`
+  map (10.7), or a range whose bounds are both unknown, gives the error `no_pages`.
 - **Cap.** A read returns at most `max_chars` characters of the stored text (default
   `mcp.max_chars`, 12,000; the HTTP parameter may lower it, never raise it beyond
   1,000,000), ending at a line boundary. When the selection is longer, the response
@@ -2059,8 +2062,21 @@ document_changes(seq bigserial PRIMARY KEY, collection_id, doc_id, version NULL,
 - **`pages`** maps characters to PDF pages: a list of `{"page": 12, "start": 3120}` with
   `start` a character offset into `text`, ascending, supplied by the client. `NULL` means
   unknown. The core does not know how a corpus produces it; page markers in the
-  Markdown (10.7) or a Docling JSON (A.3) are the ingestion chain's business. A chunk's `page_start` and `page_end` are the pages of its first and last
-  character, or `NULL` when `pages` is `NULL`, never guessed.
+  Markdown (10.7) or a Docling JSON (A.3) are the ingestion chain's business.
+- **Unknown stretches** (decided 2026-12-20). An entry may have `"page": null`: the
+  text from its `start` to the next entry is on a page the client could not determine.
+  Its page is then bounded by its neighbours: at least the last known page before it,
+  and below the next known page after it (at most that page minus one). Such a stretch
+  at the start of the text has no lower bound, and one at the end no upper bound, so
+  there the page is unknown. A client that found most pages but not all sends the
+  pages it found and marks the rest unknown, rather than sending no map or putting the
+  text on a neighbouring page.
+- **Pages of a chunk.** `page_start` is the lowest page the chunk's first character can be
+  on, `page_end` the highest page its last character can be on; both `NULL` when `pages`
+  is `NULL` or either bound is unknown. With known pages only, these are the pages of
+  the first and last character, as before. An unknown stretch widens the range so that
+  it contains the text, never narrows it to a guess: a chunk in the stretch between
+  pages 11 and 13 has pages 11 to 12.
 - **`chunks`** of all indexes share one table (6.3). `part` is `text` or `table` (5.2).
   `doc_version` is the version the chunk was cut from.
 - **Chunk id.** `chunk_id` is derived from the document's `doc_id` and `version`, the
@@ -2220,8 +2236,9 @@ ids, for pruning (10.5).
 - **Aliases from the payload** are `scheme:value` strings. A scheme the profile declares
   gets that scheme's normalisation; any other is stored as given (trimmed). A value that
   another document of the collection holds is an alias conflict (7.4).
-- **Pages** must have ascending `start` offsets within the text and pages from 1; anything
-  else is a 422.
+- **Pages** must have ascending `start` offsets within the text, pages from 1 or `null`
+  (9.2), known pages strictly ascending, and no `null` entry directly after another;
+  anything else is a 422.
 - **Conditional writes.** `if_version` on `PUT` and `If-Match` on `DELETE` both answer a
   mismatch with 409 and the current `version`; a `DELETE` of a missing document is 404.
 - **Pruning.** `documents:delete` takes `{"doc_ids": [...], "force": false}` and applies the
@@ -2552,6 +2569,9 @@ owns the text of a document, and metadata comes from the same job or through it.
 - The change feed is a core endpoint (resolving 8.8 item 4).
 - Page provenance reaches the core only as the `pages` map; markers are a client-side
   convention (10.7), never parsed by the server (decided 2026-11-29, resolving 8.8 item 7).
+- The map may mark unknown stretches with `"page": null`, which widen page ranges instead
+  of dropping the whole map (decided 2026-12-20, 9.2), since the Docling fallback finds
+  98% of pages but leaves most long documents with one or more pages it cannot place.
 - Decided 2026-12-02, before implementing indexes: a write with `fill: "server"` chunks
   and indexes lexically in its own transaction, only embedding is deferred; background
   work is a queue in `document_index_state` claimed with `SKIP LOCKED` and leases;
@@ -4178,6 +4198,7 @@ notes without every collaboration paper.
   client converts them. Fallback until they exist: `pg-retrieve-delphi` reads the Docling
   JSON next to the Markdown, finds each text item's page (`prov[].page_no`) and maps it to
   a character offset in the Markdown by matching the item's text in order, and posts the
-  result as `pages`. Items that cannot be matched are reported, and the document gets no
-  `pages` rather than a guessed one. Both routes give the same map, so the choice can be
+  result as `pages`. Items that cannot be matched are reported; a page none of whose
+  items is found becomes an unknown stretch (9.2) from the end of the last item found
+  before it, rather than a guessed boundary. Both routes give the same map, so the choice can be
   checked by running both on a sample.
