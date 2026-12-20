@@ -80,9 +80,17 @@ section 8.6). Section 1 says which requirement lands where.
 - Journal papers: full text only in the private repository and index; RAG use under the
   EU text-and-data-mining exception (section 42h UrhG, DSM Directive Art. 3 for research
   organisations); no public redistribution.
-- DELPHI public Notes: aim for a formal release (for example CC-BY) via the Data
-  Preservation Board. Private Notes are excluded.
-- Theses: per-item or author consent. Own wiki text: CC-BY 4.0.
+- DELPHI Notes: released under CC0 by the DELPHI data preservation, re-use, and open
+  access policy (12 March 2024, endorsed by the collaboration board, DOI
+  10.7483/OPENDATA.DELPHI.0X8O.FBUH), section 3: "Various internal DELPHI notes and
+  manuals, that are required for the understanding of data are also released under the
+  terms of the CC0 waiver" on CDS. It covers notes and manuals, not publications, theses
+  or talks; whether "various" means every note on CDS is a question for the DELPHI data
+  preservation board. It asks for credit to the collaboration. Private Notes are excluded.
+- Theses: per-item or author consent.
+- Own wiki text (the cards and the pages generated from them): CC0 (decided 2026-12-20,
+  changed from CC-BY 4.0), in line with the DELPHI policy and CERN's convention for
+  metadata. Credit is requested, not required.
 - Output guard in code, not only in the prompt: n-gram overlap between answer and source
   chunks; truncate or replace verbatim runs above about 20 to 25 words from non-open
   sources. The prompt also says: paraphrase, quote restricted sources only briefly with
@@ -109,6 +117,69 @@ section 8.6). Section 1 says which requirement lands where.
   symbol corrections); may contain conversion errors. The PDF is authoritative." The core
   returns stored text unchanged; the agent, the chat UI and the public site add the
   block, and so does the knowledge-base repository if it publishes the files.
+- Access by rights (decided 2026-12-20). Every document is indexed and searchable,
+  whatever its `rights`. What differs is who sees the text:
+  - Our agent (`pg-retrieve-agent`) reads every document in full and answers in its own
+    words; its output guard limits verbatim runs from `publisher` and `unknown` sources
+    and adds attribution for `cc-by`.
+  - Humans in the UI browse the converted Markdown of `cc0` and `cc-by` documents only.
+    For `publisher` and `unknown` they get the metadata, snippets and links.
+  - Every document, open or not, offers a link to the original at its source: the CDS
+    record, arXiv (with version) or the DOI. The UI never serves our own copy of a
+    restricted PDF, which would be redistribution like the Markdown.
+  - A published paper offers both: the preprint to read (arXiv or CDS, as a link) and the
+    DOI link to the publisher's version. The UI says which version the text is, from
+    `text_version`, which the catalogue step still has to record.
+  - Outside agents over MCP get what humans get: full text only of `cc0` and `cc-by`
+    documents (section 5, open point 3, now settled).
+- Papers available only as publisher PDFs (2026-12-20). Some papers have no open preprint;
+  the only text is the journal PDF, readable at CERN through the library's subscriptions.
+  They are `publisher`, not `unknown`: the copyright is known. Handling is the same as
+  for `unknown`: indexed and read by our agent, never offered as text. The basis is not
+  US-style "fair use", which European law does not have, but the text-and-data-mining
+  exceptions for scientific research (EU DSM Directive Art. 3, Austrian UrhG section 42h,
+  Swiss URG Art. 24d since 2020), which allow copies for analysis with lawful access but
+  not making the works available, plus the right of quotation for short cited passages.
+  Open points: whether CERN's subscription licences (or MBI's) restrict text and data
+  mining or use with AI tools, and whose lawful access counts when the service runs at
+  CERN but answers eduGAIN users elsewhere. Ask the CERN library before such papers are
+  loaded for the public site. General reading, not legal advice.
+- Publisher terms for text and data mining (read 2026-12-20 on the publishers' own pages;
+  none shows a date or version except where noted). They bind content obtained under the
+  publisher's licence, for example a journal PDF fetched with a subscription; a CERN
+  preprint from CDS takes its rights from the CDS record instead. In the EU, a contract
+  term that conflicts with the research exception (DSM Directive Art. 3) is unenforceable
+  (Art. 7(1)), and a publisher's machine-readable "TDM reservation" is the opt-out of
+  Art. 4, which does not touch Art. 3. CERN is in Switzerland, where the EU rules do not
+  apply; whether URG Art. 24d yields to contract terms is not known.
+  - Elsevier (Phys. Lett. B, Nucl. Instrum. Meth., Phys. Rep.): subscribers may text-mine
+    for non-commercial research through a personal API key and a click-through licence.
+    Outputs: snippets of at most 200 characters per article, each with a DOI link back,
+    no commercial use. Not allowed under the licence: sharing the corpus ("personal to
+    you"), substantially retaining or redistributing it, derivative works of it. AI, LLMs
+    and retrieval are not mentioned.
+  - APS (Physical Review): no text-mining route for articles, only research datasets of
+    metadata and citations on request. The terms of use (December 2017) forbid
+    systematic download without written permission; quoting excerpts needs permission.
+    No AI clause. Accepted manuscripts may go on arXiv, but not under a Creative Commons
+    licence, so they are `publisher` there too.
+  - Springer Nature (Z. Phys. C, Eur. Phys. J. C, JHEP, Nature): text mining of
+    subscribed content is included in institutional subscriptions for non-commercial
+    research, with copies on an internal server for the duration of a project and no
+    access for third parties. Its TDM reservation policy "explicitly reserves all rights
+    in the Content for any kind of text-and-data-mining" and for any "development,
+    training, programming, improving or enriching" of AI systems; inquiries go to
+    datasolutions@springernature.com. Open-access content follows its licence.
+  - SCOAP3 makes many HEP articles CC BY since 2014 (among them Phys. Lett. B, Eur. Phys.
+    J. C and JHEP, and some Physical Review articles later); which journals and years,
+    to verify on the SCOAP3 site. Almost all DELPHI papers predate it.
+  - Practice for AMALDI: convert and cite the open version wherever one exists (CERN
+    preprints, arXiv, SCOAP3). For papers with only a publisher text: `publisher`, read by
+    our agent under the statutory research exception, never shown as text, outputs at
+    most 200 characters of verbatim text per article (Elsevier's limit, used for every
+    publisher) with a DOI link. Ask the CERN library about its agreements with these
+    publishers before such papers reach the public site. General reading of public
+    pages, not legal advice.
 - Preprints and published versions (2026-11-29). Many DELPHI papers exist as a CERN
   preprint (CERN-PPE, CERN-EP), often on arXiv, and as a journal article. The pointer
   always names the version of record (journal reference and DOI) and says which version
@@ -239,17 +310,22 @@ Open before AMALDI is opened:
    including tool results and source views, not only the answer. Many documents are still
    `unknown`. To confirm with the Data Preservation Board: that answering this audience
    from restricted texts is covered by the text-and-data-mining argument.
-3. **Document rights over MCP.** The output guard does not help here: the core returns
-   stored text in full (`get_document`, `get_chunk`, resources) and does not interpret
-   `rights`. Two ways, not decided:
-   - Separate collections by rights, with eduGAIN users granted `read` only on those with
-     `cc-by` and `cc0` documents. Needs no change in the core. But the chat passes the
-     user's own token on, so it could not answer these users from restricted texts
-     either.
-   - A rule in the core that returns only snippets and metadata of a document unless its
-     `rights` allow more. Keeps one collection and serves chat and MCP alike, but the core
-     would then enforce licensing, which is out of its scope today (CLAUDE.md). Spec
-     first.
+3. **Document rights over MCP** (settled 2026-12-20). The output guard does not help here:
+   the core returns stored text in full (`get_document`, `get_chunk`, resources) and does
+   not interpret `rights`. Two ways were considered: separate collections by rights
+   (no core change, but the chat, which passes the user's token on, could then not
+   answer from restricted texts either), or a rule in the core. Decided: a rule in the
+   core that depends on the caller. A token carries a property that allows the full text
+   of restricted documents; our agent's service token has it, personal tokens of users
+   and outside agents do not. Without it, the reading tools return metadata and snippets
+   for documents whose `rights` are not open (`cc0`, `cc-by`). The open values and the
+   field name come from configuration or the profile, so the core still knows no
+   licence. This moves a piece of licensing into the core, against its present scope
+   (CLAUDE.md): spec first (`docs/spec.md` sections 1 and 4). To settle there: the chat
+   passes the user's token on, so that collection rights stay the user's, yet only the
+   agent may read restricted text in full. The request must carry both, for example the
+   agent's service token acting on behalf of the user, with the user's collections and
+   the agent's full-text property.
 4. **Sign-in for MCP clients.** They need a bearer token. Today that is a personal token
    made on `/ui/me`, so that page and the endpoints it calls must be public too, or the
    chat UI offers the tokens. To check: what the common MCP clients accept for remote
