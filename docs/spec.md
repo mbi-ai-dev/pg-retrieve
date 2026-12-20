@@ -73,8 +73,9 @@ form: a pg-retrieve token starts with `pgr_`, a JWT has three dot-separated part
   shown once at creation; the database stores only a SHA-256 hash,
   the owning principal, a label, creation and expiry time, last use, and an optional
   restriction to a role ceiling and collection pattern (so a user can mint a read-only
-  token for one collection to hand to an agent). Tokens act as the owning principal,
-  never with more rights than the principal has at request time.
+  token for one collection to hand to an agent), plus the `full_text` property that only
+  a service administrator sets (1.13). Tokens act as the owning principal, never with
+  more rights than the principal has at request time.
 - **`oidc`**. Validates a JWT (signature, issuer, audience, expiry) from one of the
   configured issuers (`auth.issuers`, each with a name, discovery URL, audience and JWKS
   cached), for people signed in through a UI. Several issuers may be active
@@ -271,7 +272,7 @@ principals(id, subject UNIQUE, issuer NULL, username NULL, display_name, email,
 principal_groups(principal_id, group_name, source, confirmed_at,
                  PRIMARY KEY (principal_id, group_name, source))  -- 1.4
 tokens(id, principal_id, hash UNIQUE, label, created_at, expires_at, last_used_at,
-       role_ceiling, collection_pattern, revoked_at)
+       role_ceiling, collection_pattern, full_text, revoked_at)   -- full_text: 1.13
 group_members(group_name, principal_id)            -- static provider only
 collections(id, name UNIQUE, description, default_index_id, created_at)
 indexes(id, collection_id, name, chunker, chunker_version, embed_model,
@@ -354,6 +355,10 @@ Decided here, change if wrong:
 - Bulk loads go through the API with precomputed vectors (decided 2026-11-16), see 1.6.
 - OIDC with PyJWT, LDAP with bonsai as an optional extra, and the `/ui/me` page signing
   in with PKCE in the browser (decided 2026-12-05), see 1.12.
+- Restricted text depends on the caller: every document is indexed, but the text of a
+  document whose configured rights field is not open reaches only `full_text` tokens,
+  an agent acting with one on a user's behalf, and the collection's writers; others get
+  a short snippet and metadata (decided 2026-12-20), see 1.13.
 
 ### 1.12 OIDC and group sources: implementation (decided 2026-12-05)
 
@@ -562,6 +567,69 @@ application portal, and whether a token passed on by pg-retrieve-agent needs tok
 exchange; access-token lifetime; CORS on the token endpoint for a public client; and,
 on xldap, the user filter and a real nested lookup. Anonymous bind, TLS, paging, the
 base DNs and the in-chain rule were checked on 2026-12-05.
+
+### 1.13 Restricted text (decided 2026-12-20)
+
+Some deployments index documents whose text they may mine and quote briefly but not
+hand out in full, such as publisher versions of papers. Every document is indexed and
+searched; what a caller receives of its text depends on the caller. The core knows no
+licence: which documents are restricted and who reads them in full is configuration
+and a token property.
+
+- **Which documents.** With `access.restricted_text.enabled` (default `false`), a
+  document is *open* when its value of the profile field named by
+  `access.restricted_text.field` (default `rights`, a `keyword` field, 7.3) is one of
+  `access.restricted_text.open` (a list of values, no default), and *restricted*
+  otherwise, including when the value is missing or the collection's profile does not
+  declare the field. Unknown means restricted. With the feature off, every document is
+  open and nothing below applies.
+- **Who reads in full.** A request may read restricted text in full when
+  - its token carries `full_text` (below), or
+  - its principal holds `write` or `admin` on the document's collection, since ingest
+    clients and `fill` read the stored documents (10.4) and writers know what they
+    wrote.
+
+  A JWT from an issuer never carries `full_text`; neither do personal tokens. Readers
+  without either get the limited form.
+- **The `full_text` property.** A boolean on a token, set at creation and never
+  changed. Only a service administrator creates such a token, with the CLI (`pg-retrieve
+  auth token create <principal> --full-text`) or `POST /me/tokens` from an unrestricted
+  token; any other request for it is 403. It adds no collection: the token still reads
+  only what its principal may read.
+- **On behalf of a user.** An agent such as pg-retrieve-agent passes the user's bearer
+  token on (8.6), so the user's collection rights apply. To read restricted text in
+  full for that user it adds its own `full_text` token in the header
+  `X-PGR-Agent-Token`. The core then checks both: the collections are those the user's
+  credential can read, and restricted text is full when the agent token is valid,
+  unrevoked and carries `full_text`. The agent token's own collection rights play no
+  part, and an agent token without `full_text`, or an invalid one, is 401, so a
+  misconfiguration fails loudly instead of silently limiting. The header is accepted
+  only with a bearer credential; it never authenticates a request alone. The agent is
+  then responsible for what it passes on (its output guard, 8.6); the core records the
+  agent token's id in spans (15.3), not in the audit, since reads are not audited (1.8).
+- **The limited form.** For a restricted document and a caller who may not read it in
+  full:
+  - search hits (11.3, 13.9) carry a snippet of at most
+    `access.restricted_text.snippet_chars` (default 200) characters, chosen as for
+    `text: snippet`, whatever `text` asks for;
+  - `get_chunk` (4.9, 11.4) returns the same snippet, centred on the chunk start;
+  - `get_document`, the document endpoint with any selector and the MCP resources
+    (4.5, 4.9) return the citation fields, `total_lines`, the metadata and `source`,
+    with `text` `null`; MCP resources return a short Markdown note naming the document,
+    its rights value and its `source`, so a client can link the original;
+  - `outline`, `list_documents`, `list_collections`, `/resolve`, `/visible` and
+    `/changes` are unchanged: headings, metadata and summaries are not the text.
+
+  Every such response marks the text with `text_limited: true`. The model endpoints
+  still see full text for embedding, expansion over hits and rerank, which is mining
+  inside the service, not output to the caller.
+- **`rights` on every hit.** With the feature on, every search hit, `get_chunk` and
+  reading response carries `rights` (the field's value or `null`) without being asked
+  for in `fields`, and `text_limited`, so a client and the agent's guard can act on
+  them.
+- **Scope.** This is the one licence rule in the core: it limits text by a configured
+  field. Quotation limits in answers (the guard), links to originals and which values a
+  deployment counts as open are the deployment's and the agent's.
 
 ## 2. Lexical normaliser
 
@@ -1010,7 +1078,9 @@ specifics never sit in code: `mcp.instructions` is appended to the generic text.
 ### 4.4 Tools
 
 All tools take only collections the principal can read; others behave as nonexistent.
-Every response that contains document text carries the citation fields of 4.6.
+Every response that contains document text carries the citation fields of 4.6. Where
+restricted text is enabled, the text of restricted documents is limited by caller
+(1.13).
 Enabled packages add tools and fields to `outline` (section 8).
 
 **`list_collections`** — the readable collections with description, document count,
@@ -1192,7 +1262,8 @@ bodies as these tools (11.7).
   up in the named index, or in the default index of each readable collection, among the
   served versions. The response has the citation fields with `chunk_id` and `index`, the
   chunk's text from the stored Markdown as in 13.9, `prev` and `next` (the neighbouring
-  chunk ids in the same index and version, or `null`) and the requested `fields`. An id
+  chunk ids in the same index and version, or `null`) and the requested `fields`; for a
+  restricted document and a caller without full text, the limited snippet of 1.13. An id
   found only in `chunk_history` of a readable collection is the error `superseded` (HTTP
   410) with the document id, the version it came from, the current `version` and the
   lines it covered (11.4); otherwise `not_found`.
@@ -1725,7 +1796,8 @@ Besides pg-retrieve-wiki (8.1 to 8.5), more kinds of package build on the core:
   the bearer token the client sent (a pg-retrieve token or a JWT from a configured
   issuer, 1.3) and passes the same token on to the core, so the core applies the user's
   own rights. A JWT passed on must name pg-retrieve as an audience, and the UI refreshes
-  it for long sessions. Neither package needs the in-process hooks.
+  it for long sessions. To read restricted text in full for the user, the agent adds its
+  own `full_text` token in a second header (1.13); it still gains no collection. Neither package needs the in-process hooks.
 - **Source packages**: generic ingestion chains for one kind of source, configured by a
   deployment package (8.6.1).
 - **Deployment packages**, below.
@@ -2542,10 +2614,11 @@ resolve 8.8 item 8:
 | Parameter | Meaning |
 |---|---|
 | `fields` | profile or metadata field names to return with each hit (`rights`, `source`, `year`); only declared fields or `source` are accepted. Default none |
-| `text` | `snippet` (default) or `full`: the whole chunk text in the hit |
+| `text` | `snippet` (default) or `full`: the whole chunk text in the hit; restricted documents give a caller without full text the limited snippet whatever this says (1.13) |
 
 Each hit carries the fields of 4.6 and 4.4, the score components of 13.9 (`lex` with
-its ranker, `vector`, `rrf`, `rerank`, `final`) and the requested `fields`. The response states the index used, whether
+its ranker, `vector`, `rrf`, `rerank`, `final`) and the requested `fields`; with restricted
+text enabled also `rights` and `text_limited` (1.13). The response states the index used, whether
 expansion and reranking ran, which legs ran, and the time each stage took. The same two
 parameters are added to the MCP `search` and `get_chunk` tools. A request may switch each
 stage (`mode`, `expand`, `expand_hits`, `rerank`, `lex_ranker`, 13.1) and tune fusion
@@ -3313,6 +3386,9 @@ Optional, with the backend from configuration (CLAUDE.md "No dedicated reranker"
   only the index text of that version exists, and it is returned instead. The terms are
   those of the plan's lexical queries and the original query,
   without exclusions, and at least 3 characters long; phrases are tried before terms.
+  For a restricted document and a caller without full text (1.13), the snippet is at
+  most `access.restricted_text.snippet_chars` (default 200), chosen the same way, for
+  either value of `text`.
 - **Fields of a hit.** Those of 4.4 and 4.6, the requested `fields` (11.3), and the score
   components: `lex` (with `lex_ranker`), `vector`, `rrf`, `rerank`, `final`, `protected`
   when set (13.6), and with `explain` the rank in each list.
@@ -3598,6 +3674,13 @@ auth:                                 # sections 1.3, 1.4, 1.10
   token_max_days: 365
   group_cache_ttl: 300                # seconds
   claim_max_age: 604800               # seconds
+
+access:
+  restricted_text:                    # 1.13
+    enabled: false
+    field: rights                     # a keyword field of the collection's profile
+    open: []                          # values that mean open, e.g. [cc0, cc-by]
+    snippet_chars: 200
   lookup_stale_max: 86400             # seconds
 
 index:
@@ -3718,7 +3801,7 @@ but not defined is a start-up error. The package ships `expand_default` and
 - The **config hash** is the first 16 hex digits of the SHA-256 of the canonical JSON of
   the effective configuration sections that can change results: `models` (without
   endpoints' URLs and secrets), `index`, `lexical`, `search`, `prompts` (names and
-  versions) and `extensions`. Hosts, pools, timeouts of the database, logging and auth do
+  versions), `access.restricted_text` (1.13) and `extensions`. Hosts, pools, timeouts of the database, logging and auth do
   not enter it, so moving the service does not change the hash; `search.timeout_ms` and
   the other search timeouts do enter it, because a timeout changes a result.
 - `/info` (11.6) returns the hash and those sections in full, secrets removed, so an
@@ -3814,7 +3897,7 @@ the model endpoint, and back.
 
 | Span | Where | Attributes beyond the HTTP ones |
 |---|---|---|
-| HTTP server span | every request | route, status, principal id (the numeric `principals.id`, never name or email), token label |
+| HTTP server span | every request | route, status, principal id (the numeric `principals.id`, never name or email), token label, the agent token's id when one is sent (1.13) |
 | `search` | 13 | collections, index names and fingerprints, mode, stage switches, `limit`, number of lex and vec queries and their lengths, hit count, config hash |
 | `search.expand`, `search.lex`, `search.vec`, `search.fuse`, `search.expand_hits`, `search.rerank` | 13.3 to 13.8 | candidates in and out, cache hit, stage status (`ok`, `partial`, `failed`, `skipped`), whether a vector list was cut short |
 | `embeddings <model>`, `chat <model>` | model backends | GenAI attributes: `gen_ai.operation.name`, `gen_ai.request.model`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, batch size, retries, error type |
@@ -3871,6 +3954,11 @@ of model calls (GenAI events); never document or chunk text beyond what a prompt
 model contains. It is meant for debugging on a deployment whose collector is on the
 same premises as the model endpoint, with a short retention. The deployment is
 responsible for that; `/info` reports the setting so an evaluation knows it.
+
+Prompts to the rerank and hit-expansion models contain chunk text, restricted text
+included (1.13). On a deployment with restricted text, `capture_content` therefore
+copies restricted text to the collector: keep it off there, or treat the collector and
+its retention as part of the same licensed processing.
 
 ### 15.6 Configuration
 

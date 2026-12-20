@@ -148,8 +148,9 @@ The core comes first: v1 needs it implemented before anything else can be tested
   database credentials. Assume embeddings can be recreated.
 - **Licensing.** The corpus includes preprints. Content may only be sent to the
   configured model endpoint, and at CERN that endpoint must be the on-premises gateway
-  models only. Never add a second outbound destination. Document licensing and agent
-  sandboxing are out of scope for this service.
+  models only. Never add a second outbound destination. The one licence rule in the
+  core limits the text of restricted documents by caller (`docs/spec.md` 1.13); quotation
+  limits in answers, rights look-up and agent sandboxing are out of scope for this service.
 
 ## Retrieval design
 
