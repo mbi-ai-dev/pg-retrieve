@@ -34,7 +34,7 @@ class Body(BaseModel):
 
 
 class Page(Body):
-    page: int
+    page: int | None  # null: an unknown stretch (docs/spec.md 9.2)
     start: int
 
 

@@ -65,7 +65,7 @@ class Client:
         *,
         metadata: dict[str, Any] | None = None,
         aliases: list[str] | None = None,
-        pages: list[dict[str, int]] | None = None,
+        pages: list[dict[str, int | None]] | None = None,
         source: dict[str, Any] | None = None,
         if_version: str | None = None,
         fill: Literal["server", "none"] = "server",

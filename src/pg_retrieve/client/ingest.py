@@ -31,7 +31,7 @@ class Doc:
     doc_id: str
     path: Path
     text: str
-    pages: list[dict[str, int]] | None
+    pages: list[dict[str, int | None]] | None
 
     @property
     def manifest(self) -> dict[str, str]:

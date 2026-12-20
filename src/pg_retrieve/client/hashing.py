@@ -29,7 +29,7 @@ def canonical_json(value: Any) -> str:
 def payload_hash(
     metadata: dict[str, Any] | None,
     aliases: list[str] | None,
-    pages: list[dict[str, int]] | None,
+    pages: list[dict[str, int | None]] | None,
     source: dict[str, Any] | None,
 ) -> str:
     """The ``metadata_hash``: SHA-256 of the canonical JSON of the non-text payload."""

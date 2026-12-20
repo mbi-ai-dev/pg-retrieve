@@ -33,7 +33,7 @@ class PutRequest:
     text: str
     metadata: dict[str, Any] | None = None
     aliases: list[str] | None = None
-    pages: list[dict[str, int]] | None = None
+    pages: list[dict[str, int | None]] | None = None
     source: dict[str, Any] | None = None
     if_version: str | None = None
     origin: str = "api"
@@ -61,13 +61,26 @@ async def collection_profile(conn: AsyncConnection[Any], collection_id: int) -> 
     return dict(row[0]) if row else profiles.BUILTIN["generic"]
 
 
-def _check_pages(pages: list[dict[str, int]], length: int) -> list[str]:
+def _check_pages(pages: list[dict[str, int | None]], length: int) -> list[str]:
+    """Offsets ascend; pages are from 1 or null (9.2, 10.2)."""
     problems: list[str] = []
     last = -1
+    known = 0
+    unknown_before = False
     for i, entry in enumerate(pages):
         page, start = entry.get("page"), entry.get("start")
-        if not isinstance(page, int) or page < 1:
-            problems.append(f"pages[{i}]: page must be an integer from 1")
+        if page is None:
+            if "page" not in entry:
+                problems.append(f"pages[{i}]: page is missing")
+            elif unknown_before:
+                problems.append(f"pages[{i}]: an unknown page may not follow another")
+            unknown_before = True
+        elif not isinstance(page, int) or isinstance(page, bool) or page < 1:
+            problems.append(f"pages[{i}]: page must be an integer from 1 or null")
+        elif page <= known:
+            problems.append(f"pages[{i}]: known pages must ascend")
+        else:
+            known, unknown_before = page, False
         if not isinstance(start, int) or not 0 <= start <= length:
             problems.append(f"pages[{i}]: start must be an offset within the text")
         elif start <= last:
@@ -135,7 +148,7 @@ async def put(
         Jsonb(req.pages) if req.pages is not None else None,
         count_lines(text),
         len(text),
-        (max(p["page"] for p in req.pages) if req.pages else None),
+        max((p["page"] for p in req.pages or [] if p["page"] is not None), default=None),
         req.origin,
         principal_id,
         principal_id,

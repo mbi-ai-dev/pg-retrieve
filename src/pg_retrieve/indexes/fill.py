@@ -39,7 +39,7 @@ class Doc:
     version: str
     title: str
     text: str
-    pages: list[dict[str, int]] | None
+    pages: list[dict[str, int | None]] | None
 
 
 async def lock_document(conn: AsyncConnection[Any], document_id: int, share: bool) -> Doc | None:
