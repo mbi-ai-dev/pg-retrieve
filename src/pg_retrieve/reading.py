@@ -266,16 +266,13 @@ async def read(
         node = _find_section(doc["outline"], sel.section)
         first, last = pos.line(node["start"]), pos.line(max(node["start"], node["end"] - 1))
     elif sel.pages is not None:
-        if not doc["pages"]:
+        if not pos.known:
             raise ReadingError(422, "no_pages", "the document has no page data")
         p0, p1 = sel.pages
-        start = pos.page_start(p0)
-        if start is None:
-            raise ReadingError(
-                404, "no_page", f"no page {p0}", pages=[p["page"] for p in doc["pages"]]
-            )
-        end = pos.page_start(p1 + 1)
-        end = len(text) if end is None else end
+        found_range = pos.page_range(p0, p1)
+        if found_range is None:
+            raise ReadingError(404, "no_page", f"no page {p0}", pages=pos.known)
+        start, end = found_range
         first, last = pos.line(start), pos.line(max(start, end - 1))
 
     # the cap, at a line boundary; at least one line

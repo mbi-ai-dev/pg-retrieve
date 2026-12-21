@@ -77,7 +77,44 @@ def test_positions() -> None:
     assert pos.total_lines == 3
     assert (pos.line_start(2), pos.line_end(2)) == (2, 5)
     assert pos.line_end(3) == 9
-    assert (pos.page_start(2), pos.page_start(3)) == (5, None)
+    assert pos.page_range(2, 2) == (5, 9)
+    assert pos.page_range(3, 3) is None
+
+
+def test_positions_unknown_stretches() -> None:
+    """A null page is bounded by its known neighbours (9.2); ranges widen, never guess."""
+    text = "x" * 100
+    pages: list[dict[str, int | None]] = [
+        {"page": None, "start": 0},
+        {"page": 3, "start": 10},
+        {"page": None, "start": 30},
+        {"page": 6, "start": 50},
+        {"page": None, "start": 70},
+    ]
+    pos = Positions(text, pages)
+    assert pos.known == [3, 6]
+    assert pos.page_bounds(5) == (None, 2)  # leading stretch: no lower bound
+    assert pos.page_bounds(40) == (3, 5)  # between 3 and 6: 3 to 5
+    assert pos.page_bounds(80) == (6, None)  # trailing stretch: no upper bound
+    assert pos.span(12, 20)[2:] == (3, 3)
+    assert pos.span(35, 40)[2:] == (3, 5)  # a chunk inside the stretch
+    assert pos.span(20, 55)[2:] == (3, 6)
+    assert pos.span(5, 15)[2:] == (None, None)  # the lower bound is unknown
+    assert pos.span(60, 80)[2:] == (None, None)  # the upper bound is unknown
+    # a page read takes in every stretch that may hold its pages (4.9)
+    assert pos.page_range(3, 3) == (10, 50)
+    assert pos.page_range(4, 5) == (30, 50)
+    assert pos.page_range(6, 6) == (50, 100)
+    assert pos.page_range(9, 9) == (70, 100)  # may lie in the trailing stretch
+    assert pos.page_range(1, 1) == (0, 10)
+
+
+def test_positions_gap_without_stretch() -> None:
+    """Known pages with a gap: the missing page is absent, not on its neighbour."""
+    pos = Positions("x" * 30, [{"page": 3, "start": 0}, {"page": 5, "start": 10}])
+    assert pos.page_range(4, 4) is None
+    assert pos.page_range(3, 3) == (0, 10)  # ends where page 5 begins, not at the end
+    assert pos.page_range(1, 2) is None
 
 
 # HTTP ---------------------------------------------------------------------------------------
@@ -157,6 +194,8 @@ def test_bounded_reads(client: TestClient, corpus: str) -> None:
     assert (r.status_code, r.json()["error"]) == (422, "out_of_range")
     r = get(client, corpus, f"/collections/{COLL}/documents/charm", pages="1-1")
     assert r.json()["error"] == "no_pages"
+    r = get(client, corpus, path, pages="3-3")
+    assert (r.status_code, r.json()["detail"]["pages"]) == (404, [1, 2])
     whole = get(client, corpus, path).json()  # no selector: the document with metadata
     assert whole["text"] == TEXT
     assert whole["metadata"]["year"] == 1995
@@ -305,3 +344,23 @@ def test_mcp_reading_tools(client: TestClient, corpus: str) -> None:
     assert [d["doc_id"] for d in listed["documents"]] == ["charm"]
     colls = tool(client, corpus, "list_collections", collections=["delphi/*"])
     assert [c["name"] for c in colls["structuredContent"]["collections"]] == [COLL, OTHER]
+
+
+def test_read_unknown_stretch(client: TestClient, corpus: str) -> None:
+    """Pages 1 and 3 known, the stretch between them unknown: page 2 reads the stretch."""
+    text = "# A\n\nPage one.\n\n# B\n\nSomewhere.\n\n# C\n\nPage three.\n"
+    pages = [
+        {"page": 1, "start": 0},
+        {"page": None, "start": text.index("# B")},
+        {"page": 3, "start": text.index("# C")},
+    ]
+    put(client, corpus, COLL, "stretch", text, pages=pages)
+    path = f"/collections/{COLL}/documents/stretch"
+    r = get(client, corpus, path, pages="2-2").json()
+    assert r["text"] == "# B\n\nSomewhere.\n"
+    assert r["pages"] == [1, 2]
+    r = get(client, corpus, path, pages="3-3").json()
+    assert (r["text"], r["pages"]) == ("# C\n\nPage three.", [3, 3])
+    o = get(client, corpus, f"{path}/outline").json()
+    assert [n["pages"] for n in o["sections"]] == [[1, 1], [1, 2], [3, 3]]
+    assert o["total_pages"] == 3

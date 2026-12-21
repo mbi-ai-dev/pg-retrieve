@@ -30,7 +30,7 @@ class MarkerError(ValueError):
 @dataclass(frozen=True)
 class Paged:
     text: str  # without marker lines
-    pages: list[dict[str, int]] | None  # None when the text has no markers
+    pages: list[dict[str, int | None]] | None  # None when the text has no markers
 
 
 def pages_from_markers(text: str, first_page: int = 1) -> Paged:

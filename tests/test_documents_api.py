@@ -117,6 +117,23 @@ def test_pages(client: TestClient, writer: str) -> None:
     assert (doc["pages"], doc["n_pages"]) == (pages, 2)
 
 
+def test_pages_with_unknown_stretches(client: TestClient, writer: str) -> None:
+    """`"page": null` marks text on a page the client could not place (9.2, 10.2)."""
+    pages = [{"page": 1, "start": 0}, {"page": None, "start": 20}, {"page": 3, "start": 40}]
+    assert put(client, writer, "x", pages=pages).status_code == 200
+    doc = client.get(f"{URL}/x", headers=h(writer)).json()
+    assert (doc["pages"], doc["n_pages"]) == (pages, 3)
+    bad = {
+        "follow another": [{"page": None, "start": 0}, {"page": None, "start": 5}],
+        "known pages must ascend": [{"page": 2, "start": 0}, {"page": 2, "start": 5}],
+        "from 1 or null": [{"page": 0, "start": 0}],
+    }
+    for message, entries in bad.items():
+        r = put(client, writer, "y", pages=entries)
+        assert r.status_code == 422, message
+        assert message in r.json()["detail"]["problems"][0]
+
+
 def test_aliases_and_conflicts(client: TestClient, writer: str, root: str) -> None:
     r = client.patch(f"/collections/{COLL}", json={"profile": "scientific@latest"}, headers=h(root))
     assert r.json()["profile"] == "scientific@1"
