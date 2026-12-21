@@ -217,7 +217,10 @@ cross-encoder reranker if LLM reranking proves too slow.
   `kubectl create token default-viewer --duration=168h --audience=istio-ingressgateway.istio-system.svc.cluster.local`,
   seven days by default. Embedding or rerank models are not documented as supported;
   a custom runtime from an image in the CERN GitLab registry would be needed.
-- Reachability from OpenShift PaaS is not documented. Confirm before planning on it.
+- Reachability between the two platforms: a pod on ml.cern.ch reaches a PaaS route
+  (`*.app.cern.ch`, limited to CERN ranges; seen 2026-12-19, below). The other
+  direction, a PaaS pod calling a KServe endpoint on ml.cern.ch, is not documented and
+  not tried. Confirm before planning on it.
 
 ### vLLM on a T4 (measured 2026-12-15)
 
@@ -257,6 +260,9 @@ PaaS with the gateway's `embeddinggemma-300m` as the index's model. Collection
 - **`pg-retrieve fill test/gpu-trial gemma-t4 --limit 20`** into an index created with
   `fill: "none"`: the check again (cosine 1.000000), then 3 documents filled, 0 failed,
   in 1.9 s. Too little text for a throughput figure; the 2026-12-15 figure above stands.
+  The index then stayed `building` until an admin marked it ready with
+  `PUT /collections/test/gpu-trial/indexes/gemma-t4/status`, as `docs/spec.md` 3.5 intends:
+  the server does not decide when a worker's index is complete.
 - **Same search results:** a query on `default` (gateway vectors) and on `gemma-t4`
   (vLLM vectors) returns the same chunks in the same order, vector scores equal to
   about 1e-6.
