@@ -1,3 +1,9 @@
+## v0.3.0 (2026-12-21)
+
+### Feat
+
+- accept unknown stretches in the pages map
+
 ## v0.2.1 (2026-12-18)
 
 ### Fix
