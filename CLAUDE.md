@@ -193,7 +193,8 @@ The core comes first: v1 needs it implemented before anything else can be tested
 - **HTTP API.** Search with optional lex/vec/filters/rerank flags, plus fetch chunk and
   fetch document, all scoped to the caller's readable collections. Results include
   score components (bm25, vector, rrf, rerank) so they can be debugged. Plus the
-  minimal auth endpoints: `/me`, personal tokens, grants, and one static page for them.
+  minimal auth endpoints: `/me`, personal tokens, grants. No web page: the general UI is
+  `pg-retrieve-chat`, which also manages personal tokens.
 - **MCP server.** A thin wrapper over the same core, with the same access checks (token
   from the request over HTTP; stdio is a client of the HTTP service). Supports finding
   and agentic reading: `list_collections`, `search`, `list_documents`, `outline`,
@@ -314,7 +315,8 @@ Verified facts go to `docs/cern-infrastructure.md`; decisions go to `docs/spec.m
 
 - **API paths.** Decided 2026-12-23 (spec 11.1), not built: the HTTP API under `/v1`, the
   deployment's `server.path_prefix` before it, `/mcp` and the probes outside both. Comes
-  in the same release as the next item. AMALDI's path layout is in
+  in the same release as the next item, as does removing the `/ui/me` page (`api/ui.py`,
+  `ui/`, `ui_client_id`, `ui_scopes`, its tests; spec 1.11). AMALDI's path layout is in
   `docs/amaldi-agent-design-notes.md` section 5.
 - **One index per collection.** Spec section 3 was changed on 2026-12-23; the code up to
   v0.3.0 still has named indexes. Left: migration, `index:rebuild`, the `/index` routes,

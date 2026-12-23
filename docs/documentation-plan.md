@@ -41,7 +41,7 @@ manual is the entry point for agent users.
 ## 3. Technology facts
 
 - API: plain FastAPI (`fastapi>=0.115`), served by Uvicorn. Endpoints include
-  `/search`, `/me`, `/ui/*` and the reading endpoints.
+  `/search`, `/me` and the reading endpoints.
 - MCP: the official MCP Python SDK, package `mcp>=2.3`, using `MCPServer`
   (`from mcp.server import MCPServer`). `MCPServer` replaced `FastMCP` inside the SDK
   from mcp 2 onwards, and modules under `mcp.server.fastmcp.*` now live under
@@ -119,9 +119,7 @@ Hand-written content to include:
      (no Uvicorn needed).
    - Render with a static ReDoc or Swagger page linked from `rest-api.md` (the safe
      choice, since no OpenAPI plugin is confirmed for Zensical).
-   - Document `/search`, `/me` and the reading endpoints as the supported API. Exclude
-     `/ui/*` from the public schema (`include_in_schema=False`) or tag it "internal,
-     unstable".
+   - Document `/search`, `/me` and the reading endpoints as the supported API.
 2. `scripts/dump_mcp_tools.py` in `pg-retrieve`
    - Connect the SDK's in-memory `Client` to the `MCPServer` instance and call
      `list_tools()`. NOT VERIFIED: check the exact method names against the "Testing"
@@ -239,11 +237,9 @@ Facts found when the brief was recorded; nothing was changed because of them.
 2. **Remotes.** `pg-retrieve` is public (moved to `mbi-ai-dev` on 2026-12-05); `pg-retrieve-delphi` and
    `pg-retrieve-mbi` exist and are private. `pg-retrieve-agent`, `pg-retrieve-web`,
    `pg-retrieve-chat`, `pg-retrieve-docs` and `pg-retrieve-paper` do not exist yet.
-3. **`/ui/*` lives in the core.** The core serves its own `/ui/me` page and
-   `/ui/config` (spec 1.12) for sign-in and personal tokens; the brief assigns `/ui/*`
-   to the web UI's contract; with the UI in `pg-retrieve-chat`, its contract is the
-   agent's API instead. Excluding `/ui/*` from the public OpenAPI schema (section
-   6) fits either way.
+3. **No web page in the core** (decided 2026-12-23, spec 1.11). Sign-in and personal
+   tokens belong to the UI in `pg-retrieve-chat`, whose contract is the agent's API and
+   the core's `/me/tokens`.
 4. **Licence.** `pg-retrieve` is already Apache 2.0, with `NOTICE` naming the Austrian
    Academy of Sciences as copyright holder. There is no `CITATION.cff` yet.
 5. **Docstrings.** No module in `src/pg_retrieve` uses Google-style `Args:` or

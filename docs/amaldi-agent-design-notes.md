@@ -305,8 +305,16 @@ route of its own, with its own visibility:
 | `/mcp` | the core's MCP server | everywhere, with sign-in |
 | `/agent/v1/...` | `pg-retrieve-agent`, the OpenAI-compatible API | CERN only |
 | `/api/v1/...` | the core's HTTP API | CERN only |
-| `/api/ui/...` | the core's token page | CERN only until item 4 below is settled |
 
+- **Personal tokens are part of the chat UI** (decided 2026-12-23). The core has no page of
+  its own. The chat's server lists, creates and revokes them through the core's
+  `/me/tokens` with the user's OIDC token, inside the project, so no part of `/api` has
+  to be public for that.
+- **Testing without sign-in.** The chat can take one fixed core token from the environment
+  (`PG_RETRIEVE_TOKEN`) and use it for every request. It is an explicit test mode: the
+  chat refuses to start with both a fixed token and sign-in configured, and such a
+  deployment is never reachable from outside CERN, since every visitor acts with that
+  token's rights. The token is restricted to `read` on the test collections.
 - An OpenAI client uses `https://delphi-amaldi.app.cern.ch/agent/v1` as its base URL. The
   chat's server calls the agent, and the agent the core, inside the project, so neither
   needs a public route for that.
@@ -353,8 +361,7 @@ Open before AMALDI is opened:
    chat passes the user's token on, the agent adds its `full_text` token in a second
    header, and documents without an open rights value count as restricted.
 4. **Sign-in for MCP clients.** They need a bearer token. Today that is a personal token
-   made on `/ui/me`, so that page and the endpoints it calls must be public too, or the
-   chat UI offers the tokens. To check: what the common MCP clients accept for remote
+   made in the chat UI (decided 2026-12-23). To check: what the common MCP clients accept for remote
    servers, and whether OAuth for MCP is worth adding.
 5. **Limits per user.** Every question costs several calls to the shared AI gateway, and an
    MCP search at least one for the query's embedding. Needed: a limit per user and a total

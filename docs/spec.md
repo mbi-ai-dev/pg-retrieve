@@ -207,7 +207,7 @@ embedding, not insertion.
   goes on meanwhile. Where the vector leg must not be interrupted, a copy of the
   database is rebuilt and the service switched to it (3.7).
 - **Credentials.** The worker uses a personal token with role ceiling `write` and
-  pattern `delphi/*`, created on the `/me` page with an expiry of a few days; posting
+  pattern `delphi/*`, created with an expiry of a few days; posting
   chunks needs `write`. Starting a rebuild (3.5) needs `admin`. The token never leaves the user's namespace on ml.cern.ch.
 
 ### 1.7 Standalone interface
@@ -221,8 +221,10 @@ Kept minimal. All of it is also available to OIDC deployments.
   per visible collection), `GET /me/tokens`, `POST /me/tokens` (label, expiry, optional
   role ceiling and collection pattern; returns the secret once), `DELETE /me/tokens/{id}`.
 - HTTP, for collection admins: `GET/POST/DELETE /collections/{name}/grants`.
-- One static HTML page (`/ui/me`) over those endpoints, so a user can log in through
-  OIDC when configured, see their collections, and create or revoke tokens. No framework.
+- No web page. The core has no user interface: signing in and managing tokens in a
+  browser belong to the general UI (pg-retrieve-chat), which calls `/me` and
+  `/me/tokens` with the signed-in user's OIDC token. Without that UI, tokens are made
+  with the CLI or over HTTP.
 
 **Details (decided 2026-11-29, when implementing tokens):**
 
@@ -299,7 +301,6 @@ auth:
       name_claim: name
       email_claim: email
       username_claim: cern_upn
-      ui_client_id: pg-retrieve-ui   # a public client for the /ui/me page (1.12)
       groups:
         - source: ldap
           url: ldaps://xldap.cern.ch
@@ -312,7 +313,6 @@ auth:
       discovery: https://auth.example.org/application/o/pg-retrieve/.well-known/openid-configuration
       audiences: [pg-retrieve]
       username_claim: preferred_username
-      ui_client_id: pg-retrieve-ui
       groups:
         - source: claim
           path: groups
@@ -349,8 +349,11 @@ Decided here, change if wrong:
 - No anonymous access (decided 2026-11-16): social login through CERN SSO covers
   outside readers.
 - Bulk loads go through the API with precomputed vectors (decided 2026-11-16), see 1.6.
-- OIDC with PyJWT, LDAP with bonsai as an optional extra, and the `/ui/me` page signing
-  in with PKCE in the browser (decided 2026-12-05), see 1.12.
+- OIDC with PyJWT and LDAP with bonsai as an optional extra (decided 2026-12-05), see
+  1.12.
+- The core serves no web page (decided 2026-12-23). The `/ui/me` page of 2026-12-05,
+  with its sign-in and `/ui/config`, is dropped: personal tokens are part of the general
+  UI, and tests use a fixed token from the environment (`PG_RETRIEVE_TOKEN`).
 - Restricted text depends on the caller: every document is indexed, but the text of a
   document whose configured rights field is not open reaches only `full_text` tokens,
   an agent acting with one on a user's behalf, and the collection's writers; others get
@@ -382,8 +385,6 @@ this step.
 | `leeway` | 60 | seconds of clock skew allowed on `exp`, `nbf` and `iat` |
 | `timeout_ms` | 5000 | for discovery and JWKS requests |
 | `name_claim`, `email_claim`, `username_claim` | `name`, `email`, `preferred_username` | 1.3 |
-| `ui_client_id` | null | public client of the `/ui/me` page; null: the page does not offer this issuer |
-| `ui_scopes` | `openid profile email` | scopes the page asks for |
 | `groups` | `[]` | group sources of this issuer's principals (1.4) |
 
 **Discovery and keys.**
@@ -480,30 +481,8 @@ nothing (fail closed), as in 1.4. `/ready` lists each source's last failure.
 user's `groups_obj`. Exactly one user must match, otherwise no groups. To be checked
 against the Authentik version deployed.
 
-**The `/ui/me` page.**
-
-- One static HTML page with its script, served by the service, no framework and no
-  external scripts. A Content-Security-Policy allows scripts from the service only and
-  connections to the service and the configured issuers' endpoints.
-- `GET /ui/config`, without authentication like `/health`, returns for each issuer with
-  a `ui_client_id` its name, `authorization_endpoint`, `token_endpoint`,
-  `end_session_endpoint`, client id and scopes. It reveals nothing beyond what the
-  discovery documents publish.
-- Sign-in is the authorization-code flow with PKCE (`S256`), `state` and `nonce`, as a
-  public client without a secret. The redirect URI is the page itself and must be
-  registered with the identity provider, which must allow the page's origin for the
-  token request (CORS).
-- The access token is kept in the tab's `sessionStorage` and sent as the bearer. No
-  refresh token is asked for; when the token expires, the user signs in again. Sign-out
-  clears the storage and, when the issuer has one, goes to `end_session_endpoint`.
-- The access token must carry an audience the service accepts: an audience mapper on
-  the UI client (Keycloak) or the UI client id listed in `audiences`.
-- Without OIDC, or for a service account, the page also accepts a pasted pg-retrieve
-  token, so a standalone deployment can use it.
-- From there the page shows `/me` and lets the user create and revoke tokens (1.7).
-
-**Tokens passed on by other services.** pg-retrieve-agent sends the user's access token
-on to the core. The core accepts it when its `aud` is in `audiences`; it does no token
+**Tokens passed on by other services.** pg-retrieve-chat and pg-retrieve-agent send the
+user's access token on to the core. The core accepts it when its `aud` is in `audiences`; it does no token
 exchange itself.
 
 **Tests.** A test issuer with a generated RSA key, its discovery document and JWKS
@@ -541,19 +520,6 @@ an httpx mock for Authentik. No network.
 - Tests: a fake directory for the unit tests, and `scripts/test-ldap.sh` starting an
   OpenLDAP with a throwaway CA for live tests (LDAPS, StartTLS, bind, an untrusted
   certificate, paging), run in CI as well.
-- The page is three files, `/ui/me`, `/ui/me.js` (an ES module) and `/ui/me.css`, served
-  from the package with `Cache-Control: no-cache`, `X-Content-Type-Options: nosniff` and
-  `Referrer-Policy: no-referrer`. The page's policy is `default-src 'none'`, scripts,
-  styles and images from `'self'`, `connect-src` `'self'` plus the origins of the
-  offered issuers' token endpoints, `base-uri`, `form-action` and `frame-ancestors`
-  `'none'`. It calls the API by relative URLs, so it works behind a path prefix.
-- `/ui/config` leaves out issuers whose discovery document cannot be read, trying them
-  again at most once a minute, as token checks do.
-- The page checks `state`, and the ID token's `nonce` when one is returned (its
-  signature is not checked there: the service validates the access token). It shows
-  only tokens that are not revoked, and hides token management when the bearer is a
-  restricted token. Sign-out sends `client_id`, `post_logout_redirect_uri` and, when
-  available, `id_token_hint` to the `end_session_endpoint`.
 - The service builds its lookup sources at start: a missing bonsai or a missing secret
   stops it there, not at the first request.
 
@@ -2621,11 +2587,11 @@ owns the text of a document, and metadata comes from the same job or through it.
   - A `/v2` would be served beside `/v1` for a time, so that clients can move.
   - Until release 1.0, `v1` may still change in breaking ways, named in the changelog.
   - Not under `/v1`: the MCP endpoint, whose protocol negotiates its own version (4.2);
-    `/health` and `/ready`; and the pages and files of `/ui`.
-- **Prefix of the deployment.** `server.path_prefix` (default empty) is put before `/v1`
-  and `/ui`, so that several services can share one host name: with `/api`, search is
+    `/health` and `/ready`.
+- **Prefix of the deployment.** `server.path_prefix` (default empty) is put before `/v1`,
+  so that several services can share one host name: with `/api`, search is
   `/api/v1/search`. The service serves the prefixed paths itself, so a router forwards
-  them unchanged, and links, the OpenAPI document and the sign-in page are right.
+  them unchanged, and links and the OpenAPI document are right.
   `mcp.path` is a full path of its own and does not take the prefix. `/health` and
   `/ready` do not take it either: the platform probes the container directly.
 - **Client setting.** `PG_RETRIEVE_URL` is the service's address with the prefix and
@@ -2657,7 +2623,6 @@ owns the text of a document, and metadata comes from the same job or through it.
 | Search | `POST /search` (11.3) | read |
 | Packages | `POST /resolve`, `POST /visible`, `GET /changes` (11.5) | read |
 | Service | `GET /info`, `GET /health`, `GET /ready` | `/info` any; probes none |
-| UI | `GET /ui/me` (1.7) | any |
 
 Documents are addressed by `doc_id` or alias (`scheme:value`) wherever 7.4 says so; a
 `doc_id` that is also a valid alias form is read as an id first. Alias values may contain
@@ -3709,8 +3674,8 @@ milliseconds unless the name says otherwise.
 server:
   host: 0.0.0.0
   port: 8080
-  public_url: http://localhost:8080   # scheme and host; used in links and OIDC redirects
-  path_prefix: ""                     # e.g. /api, before /v1 and /ui (11.1)
+  public_url: http://localhost:8080   # scheme and host; used in links
+  path_prefix: ""                     # e.g. /api, before /v1 (11.1)
   cors_origins: []
   log_level: info
   log_format: json                    # or text
@@ -3726,7 +3691,7 @@ auth:                                 # sections 1.3, 1.4, 1.10
   providers: [token]                  # token, oidc, header; tried in order
   issuers: {}                         # name: {discovery, audiences, algorithms, leeway,
                                       #        timeout_ms, name_claim, email_claim,
-                                      #        username_claim, ui_client_id, ui_scopes,
+                                      #        username_claim,
                                       #        groups: [...]} (1.10, 1.12)
   groups: [static]                    # sources for every principal (1.4, 1.12)
   oidc_cache_size: 10000              # verified JWTs remembered until exp (1.12)
@@ -4156,7 +4121,7 @@ A script, `scripts/test-image.sh`, run by CI on the built image against the CI d
 - `pg-retrieve --help` runs, and the process is not root.
 - The service starts under an arbitrary UID in group 0 with a read-only root
   filesystem and `database.migrate: auto`; `/health` and then `/ready` answer 200
-  within a minute; `/ui/me` is served.
+  within a minute.
 - `SSL_CERT_FILE` names a file that exists.
 
 ### 16.7 Layering for deployment packages
