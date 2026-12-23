@@ -1244,7 +1244,8 @@ bodies as these tools (11.7).
   own text before its first subsection, so a chunk appears under the section it reads,
   not under every ancestor. Besides the tree: `metadata` (lists longer than 10 items
   are cut to 10 and reported as `{"first": [...], "count": n}`), `aliases`,
-  `summary` (7.5), `total_lines`, `total_chars`, `total_pages`, and the
+  `skipped_aliases` when there are any (7.4), `summary` (7.5), `total_lines`,
+  `total_chars`, `total_pages`, and the
   provenance `origin`, `created_by`, `created_at`, `updated_by`, `updated_at` (principal
   names). Token labels are not stored with documents and are not reported.
 - **`get_chunk`** takes `chunk_id`, optional `fields` and `text` (`full`,
@@ -1535,8 +1536,9 @@ A profile is a JSON object:
   in the background; the collection reports progress, and filters use the old values
   until it completes. Until the service has background jobs, the re-derivation runs in
   the request (`PATCH /collections/{c}` with `profile`), in one transaction: a change
-  that would give any document a profile error or an alias conflict is refused with 422
-  and the list of problems, and nothing changes.
+  that would give any document a profile error is refused with 422
+  and the list of problems, and nothing changes. Conflicts of derived aliases are
+  warnings here too (7.4); a document that holds the alias already keeps it.
 - **Profile validation** (decided 2026-11-29): `fields` maps names
   (`[a-z][a-z0-9_]*`) to a `type` from 7.3 and an optional `from` path; `aliases` maps
   schemes to a `from` path and `normalise` steps from 7.4, `replace:` only in service
@@ -1619,10 +1621,23 @@ document_aliases(doc_id, scheme, value)  UNIQUE (collection_id, scheme, value)
   `strip_prefix:<text>`, and in service profiles `replace:<regex>:<replacement>`. The
   same steps are applied to an alias given in a request before matching.
 - Aliases are unique per scheme within a collection, not across collections: the same
-  DOI may be held by a public paper and an internal draft in two collections. Two
-  documents of one collection with the same alias are an ingest error. A lookup that
-  matches documents in several readable collections returns the candidates instead of
+  DOI may be held by a public paper and an internal draft in two collections. A lookup
+  that matches documents in several readable collections returns the candidates instead of
   choosing one.
+- **Conflicts (decided 2026-12-23).** When another document of the collection already
+  holds an alias, what happens depends on where the alias came from:
+  - *Derived from the metadata:* the document is stored without that alias, and the
+    response carries a warning naming the alias and its holder. Catalogue data has
+    errors, and one wrong number must not keep a document out.
+  - *Given in the payload:* the write is rejected (422), as the client named it on
+    purpose. An alias that is both derived and given counts as given.
+
+  The holder keeps the alias; the service does not judge who is right. The document
+  records what it had to leave out (`documents.skipped_aliases`), and `outline` returns
+  it. When the holder is deleted or no longer has the alias, the same transaction gives it
+  to the first document, by `doc_id`, that left it out, so correcting the wrong record is
+  enough. Finding duplicates before posting, and correcting them, is the ingestion
+  chain's task.
 - Aliases are addressable: `get_document`, `outline` and the document resources accept
   `scheme:value` wherever a document id is accepted.
 - Aliases are visible only through readable documents.
@@ -1668,6 +1683,9 @@ characters at a word boundary. The `scientific` profile lists `year`, `kind` and
   field.
 - Aliases stay in the core for lookup and filtering; resolving links between documents
   is pg-retrieve-wiki's job (decided 2026-11-27).
+- A conflict of an alias derived from metadata is a warning, not an error (decided
+  2026-12-23). Found with the DELPHI corpus: INSPIRE lists `SLAC-PUB-14301` on two
+  editions of one report, and the second was refused.
 - The profile has a core part (`fields`, `aliases`) and optional parts owned by external
   packages, such as `wiki`, that only they read (decided 2026-11-27).
 
@@ -2010,6 +2028,7 @@ version. Written 2026-11-28; everything here is "decided here, change if wrong".
 documents(id, collection_id, doc_id, title, text, frontmatter jsonb, metadata jsonb,
           version, metadata_hash, source jsonb NULL, pages jsonb NULL,
           n_lines, n_chars, n_pages NULL, outline jsonb,      -- outline: 4.9
+          skipped_aliases text[],                             -- 7.4
           origin {ingest,api}, created_by, created_at, updated_by, updated_at,
           UNIQUE (collection_id, doc_id))
 document_aliases(document_id, scheme, value)             -- 7.4
@@ -2194,7 +2213,7 @@ client holds database credentials.
   the vectors (10.4). `fill: "none"` stores the document only, `pending`; a worker then
   posts chunks (10.4). The response returns `version`, `changed`, any warnings, and the
   `state` (10.3).
-- Alias conflicts and profile errors (a declared field of the wrong type) reject the
+- Conflicts of given aliases (7.4) and profile errors (a declared field of the wrong type) reject the
   whole write with 422 and a list of problems. Undeclared metadata is kept.
 - A document over `ingest.max_chars` (default 20 million characters) is rejected with 413.
 
@@ -2222,7 +2241,8 @@ ids, for pruning (10.5).
   string. A field absent from the metadata is absent from `fields`, not an error.
 - **Aliases from the payload** are `scheme:value` strings. A scheme the profile declares
   gets that scheme's normalisation; any other is stored as given (trimmed). A value that
-  another document of the collection holds is an alias conflict (7.4).
+  another document of the collection holds is an alias conflict and rejects the write; for
+  an alias derived from the metadata it is only a warning (7.4).
 - **Pages** must have ascending `start` offsets within the text, pages from 1 or `null`
   (9.2), known pages strictly ascending, and no `null` entry directly after another;
   anything else is a 422.
