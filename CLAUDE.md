@@ -118,11 +118,12 @@ The core comes first: v1 needs it implemented before anything else can be tested
   normalisation, prompt prefixes) with every index, and provide a compatibility check
   that embeds sample texts through both servers and compares them (`pg-retrieve
   embed-check`, run by `fill` first; `docs/spec.md` 14.3). A fingerprint mismatch means
-  a new index, never mixing.
-- **Indexes.** A collection has one or more named indexes, each bundling a chunker,
-  an embedding model and a normaliser over the same documents, one of them the default.
-  Search takes an optional index name, so the evaluation can compare chunking, embedding
-  and symbol handling side by side. Re-embedding is a new index plus a default switch.
+  a rebuild, never mixing.
+- **Index.** A collection has exactly one index: a chunker, an embedding model and a
+  normaliser over its documents (decided 2026-12-23, replacing several named indexes).
+  Changing any of them is a rebuild in place, which redoes only what the change
+  invalidates. The evaluation compares settings on a second instance over a restored
+  `pg_dump` copy, which is also how a model changes without a gap and how to go back.
   Spec: `docs/spec.md` section 3.
 - **Task prompts.** The client adds the per-model query and document prefixes itself
   (for example EmbeddingGemma's `task: search result | query: ...`). They are config per
@@ -168,8 +169,8 @@ The core comes first: v1 needs it implemented before anything else can be tested
    `none` and `physics`; `physics` is a port of the sibling repo's normaliser with its
    vocabulary in a lexicon: versioned JSON uploaded through the API per collection or
    service-wide, so other domains change data, not code or deployment. An index pins the
-   normaliser and the exact lexicon version; a change means a new index, which rebuilds
-   only the lexical index. Spec: `docs/spec.md` section 2.
+   normaliser and the exact lexicon version; a change means a rebuild of
+   only the lexical data. Spec: `docs/spec.md` section 2.
 3. **Vector leg.** pgvector with an HNSW index, using cosine distance.
 4. **Fusion.** Reciprocal Rank Fusion of the two legs, with k configurable (default 60).
    The original query is always sent to both legs in addition to any expanded queries.
@@ -208,7 +209,7 @@ The core comes first: v1 needs it implemented before anything else can be tested
   and embeds; `pg-retrieve fill` is the GPU worker, which reads the stored documents,
   chunks with the shared chunker, embeds through a vLLM next to it and posts batches with
   vectors (`docs/spec.md` 10.4). Idempotent and keyed on content hash. Needs `write` on
-  the target collection; creating a new index for re-embedding needs `admin`.
+  the target collection; rebuilding the index for re-embedding needs `admin`.
 
 ## Stack (confirmed 2026-11-28)
 
@@ -278,7 +279,7 @@ The core comes first: v1 needs it implemented before anything else can be tested
 ## Docs and skills
 
 - `docs/spec.md` — the core spec. Sections 1 (collections and access control),
-  2 (lexical normaliser), 3 (indexes), 4 (MCP server, read-only), 5 (figures, tables and
+  2 (lexical normaliser), 3 (the index, backup and restore), 4 (MCP server, read-only), 5 (figures, tables and
   equations in the chunker), 6 (lexical backends, including BM25 in SQL), 7 (metadata,
   profiles and aliases; appendix A is the scientific profile) and 8 (extensions and
   hook points), 9 (documents and chunks), 10 (ingest), 11 (HTTP API), 12
@@ -311,6 +312,10 @@ The core comes first: v1 needs it implemented before anything else can be tested
 Verified facts go to `docs/cern-infrastructure.md`; decisions go to `docs/spec.md`
 (pg-retrieve-wiki decisions go to the pg-retrieve-wiki repository).
 
+- **One index per collection.** Spec section 3 was changed on 2026-12-23; the code up to
+  v0.3.0 still has named indexes. Left: migration, `index:rebuild`, the `/index` routes,
+  dropping the `index` parameter and the index argument of `fill` and `embed-check`,
+  `deploy/gpu-worker/README.md`, and the backup recipe in the manual.
 - **Embedding model.** Candidates: `embeddinggemma-300m` on the gateway (multilingual,
   dimension measured, see `docs/cern-infrastructure.md`) and Qwen3-Embedding run by us on
   a T4 at ml.cern.ch.
