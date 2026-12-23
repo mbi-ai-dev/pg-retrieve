@@ -295,6 +295,30 @@ sign-in says who someone is, not that they are entitled to a document.
 - **The PaaS trial is not affected.** It stays limited to CERN, with pg-retrieve's own
   tokens and test documents.
 
+**One host name, one path per service (decided 2026-12-23).** The deployment has a single
+name, `delphi-amaldi.app.cern.ch`, instead of one per service. Each path is an OpenShift
+route of its own, with its own visibility:
+
+| Path | Service | Reachable from |
+|---|---|---|
+| `/` | `pg-retrieve-chat` | everywhere, with sign-in |
+| `/mcp` | the core's MCP server | everywhere, with sign-in |
+| `/agent/v1/...` | `pg-retrieve-agent`, the OpenAI-compatible API | CERN only |
+| `/api/v1/...` | the core's HTTP API | CERN only |
+| `/api/ui/...` | the core's token page | CERN only until item 4 below is settled |
+
+- An OpenAI client uses `https://delphi-amaldi.app.cern.ch/agent/v1` as its base URL. The
+  chat's server calls the agent, and the agent the core, inside the project, so neither
+  needs a public route for that.
+- `/api` is the core's `server.path_prefix` and `/v1` its API version (spec 11.1). The
+  agent needs the same kind of setting.
+- All paths share one origin, so no CORS setup is needed, but a script injected into the
+  chat page could call the APIs as the signed-in user. The chat must sanitise the
+  Markdown it displays and must not leave tokens where page scripts can read them.
+- MBI has a name of its own: other users, sign-in and data.
+- `search-delphi-amaldi.app.cern.ch` stays for the trial until nothing uses it. Path routes
+  are not tried yet; `/mcp`, limited to CERN, is a good first test.
+
 Open before AMALDI is opened:
 
 1. **`read` for every signed-in user.** A new user sees no collection until a grant

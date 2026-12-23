@@ -2612,7 +2612,26 @@ owns the text of a document, and metadata comes from the same job or through it.
 - Errors are `{"error": "<code>", "message": "...", "detail": {...}}`.
 - Lists are paged with `limit` and an opaque `cursor`; the response has `next`.
 - The same names and meanings as the MCP tools (4.4), so one description serves both.
-- The OpenAPI document is served at `/openapi.json` and is the reference for payloads.
+- The OpenAPI document is served at `/v1/openapi.json` and is the reference for payloads.
+- **Version in the path (decided 2026-12-23).** The HTTP API is served under `/v1`:
+  `/v1/search`, `/v1/collections/...`. This specification writes endpoints without it.
+  - It is the major version of the API, not of the software. It changes only when existing
+    clients would break. New endpoints, optional request fields and response fields do
+    not change it, so clients ignore response fields they do not know.
+  - A `/v2` would be served beside `/v1` for a time, so that clients can move.
+  - Until release 1.0, `v1` may still change in breaking ways, named in the changelog.
+  - Not under `/v1`: the MCP endpoint, whose protocol negotiates its own version (4.2);
+    `/health` and `/ready`; and the pages and files of `/ui`.
+- **Prefix of the deployment.** `server.path_prefix` (default empty) is put before `/v1`
+  and `/ui`, so that several services can share one host name: with `/api`, search is
+  `/api/v1/search`. The service serves the prefixed paths itself, so a router forwards
+  them unchanged, and links, the OpenAPI document and the sign-in page are right.
+  `mcp.path` is a full path of its own and does not take the prefix. `/health` and
+  `/ready` do not take it either: the platform probes the container directly.
+- **Client setting.** `PG_RETRIEVE_URL` is the service's address with the prefix and
+  without the version (`https://search.example.org`, `https://example.org/api`); the
+  client adds `/v1`. `pg-retrieve mcp` takes the host from it and `--path` as the full
+  path of the MCP endpoint.
 
 ### 11.2 Endpoints
 
@@ -2703,6 +2722,10 @@ lexicon versions. It lets an evaluation run record exactly what it measured (CLA
 - A stale chunk id is answered with 410 and the data to recover, not 404 (resolving 8.8
   item 9).
 - `fields` and `text` on search resolve 8.8 item 8.
+- `/v1` belongs to the service and is the same everywhere; the prefix before it belongs
+  to the deployment (decided 2026-12-23, 11.1). Both come with the index change of
+  section 3, so clients adapt once. The unversioned paths of v0.3.0 are dropped, not
+  kept as aliases.
 
 ## 12. Chunker
 
@@ -3686,7 +3709,8 @@ milliseconds unless the name says otherwise.
 server:
   host: 0.0.0.0
   port: 8080
-  public_url: http://localhost:8080   # used in links and OIDC redirects
+  public_url: http://localhost:8080   # scheme and host; used in links and OIDC redirects
+  path_prefix: ""                     # e.g. /api, before /v1 and /ui (11.1)
   cors_origins: []
   log_level: info
   log_format: json                    # or text
@@ -3795,7 +3819,7 @@ search:
     rerank_scores: 50000
 
 mcp:
-  path: /mcp
+  path: /mcp                          # full path, without server.path_prefix (11.1)
   max_chars: 12000
   allowed_hosts: []                   # Host values accepted on the endpoint; empty: no check
   allowed_origins: []                 # Origin values accepted; empty: no check
