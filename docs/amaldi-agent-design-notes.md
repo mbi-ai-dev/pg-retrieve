@@ -295,6 +295,38 @@ sign-in says who someone is, not that they are entitled to a document.
 - **The PaaS trial is not affected.** It stays limited to CERN, with pg-retrieve's own
   tokens and test documents.
 
+**One host name, one path per service (decided 2026-12-23).** The deployment has a single
+name, `delphi-amaldi.app.cern.ch`, instead of one per service. Each path is an OpenShift
+route of its own, with its own visibility:
+
+| Path | Service | Reachable from |
+|---|---|---|
+| `/` | `pg-retrieve-chat` | everywhere, with sign-in |
+| `/mcp` | the core's MCP server | everywhere, with sign-in |
+| `/agent/v1/...` | `pg-retrieve-agent`, the OpenAI-compatible API | CERN only |
+| `/api/v1/...` | the core's HTTP API | CERN only |
+
+- **Personal tokens are part of the chat UI** (decided 2026-12-23). The core has no page of
+  its own. The chat's server lists, creates and revokes them through the core's
+  `/me/tokens` with the user's OIDC token, inside the project, so no part of `/api` has
+  to be public for that.
+- **Testing without sign-in.** The chat can take one fixed core token from the environment
+  (`PG_RETRIEVE_TOKEN`) and use it for every request. It is an explicit test mode: the
+  chat refuses to start with both a fixed token and sign-in configured, and such a
+  deployment is never reachable from outside CERN, since every visitor acts with that
+  token's rights. The token is restricted to `read` on the test collections.
+- An OpenAI client uses `https://delphi-amaldi.app.cern.ch/agent/v1` as its base URL. The
+  chat's server calls the agent, and the agent the core, inside the project, so neither
+  needs a public route for that.
+- `/api` is the core's `server.path_prefix` and `/v1` its API version (spec 11.1). The
+  agent needs the same kind of setting.
+- All paths share one origin, so no CORS setup is needed, but a script injected into the
+  chat page could call the APIs as the signed-in user. The chat must sanitise the
+  Markdown it displays and must not leave tokens where page scripts can read them.
+- MBI has a name of its own: other users, sign-in and data.
+- `search-delphi-amaldi.app.cern.ch` stays for the trial until nothing uses it. Path routes
+  are not tried yet; `/mcp`, limited to CERN, is a good first test.
+
 Open before AMALDI is opened:
 
 1. **`read` for every signed-in user.** A new user sees no collection until a grant
@@ -329,8 +361,7 @@ Open before AMALDI is opened:
    chat passes the user's token on, the agent adds its `full_text` token in a second
    header, and documents without an open rights value count as restricted.
 4. **Sign-in for MCP clients.** They need a bearer token. Today that is a personal token
-   made on `/ui/me`, so that page and the endpoints it calls must be public too, or the
-   chat UI offers the tokens. To check: what the common MCP clients accept for remote
+   made in the chat UI (decided 2026-12-23). To check: what the common MCP clients accept for remote
    servers, and whether OAuth for MCP is worth adding.
 5. **Limits per user.** Every question costs several calls to the shared AI gateway, and an
    MCP search at least one for the query's embedding. Needed: a limit per user and a total

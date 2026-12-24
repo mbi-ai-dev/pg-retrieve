@@ -2,7 +2,7 @@
 
 Status: in progress. This is the core: the hybrid search service, deployable on its own.
 Sections written so far: collections and access control (1), the lexical normaliser (2),
-indexes (3), MCP server (4), figures, tables and equations in the chunker (5), lexical
+the index of a collection (3), MCP server (4), figures, tables and equations in the chunker (5), lexical
 backends (6), metadata, profiles and aliases (7), extensions and companion packages (8),
 documents and chunks (9), ingest (10), the HTTP API (11), the chunker (12), the search
 pipeline (13) and configuration (14), with the scientific profile in appendix A.
@@ -40,16 +40,14 @@ service can be deployed as plain hybrid search.
   `authentik:lep-archive`, `local:admins`.
 - **Collection.** A named set of documents. Names are hierarchical with `/`, for
   example `delphi/notes`, `delphi/theses`, `aleph/papers`. A collection carries a
-  description (shown to agents) and one or more indexes (section 3), one of them the
-  default. The chunker, embedding model and normaliser belong to the index, not to the
-  collection.
+  description (shown to agents) and exactly one index (section 3), which holds the
+  chunker, embedding model and normaliser settings.
 - **Role.** One of `read`, `write`, `admin`, ordered: `admin` implies `write` implies
   `read`.
   - `read`: search, get_chunk, get_document, list the collection.
   - `write`: ingest, create, update and delete documents, through the HTTP API and the
     CLI. MCP is read-only; write tools over MCP come from pg-retrieve-wiki.
-  - `admin`: grant and revoke rights, create, fill, switch and delete indexes, delete
-    the collection.
+  - `admin`: grant and revoke rights, rebuild the index, delete the collection.
 - **Service administrator.** A principal or group named in config (`auth.admins`). Can
   create collections, grant any role, run bulk re-embedding across collections, and
   manage principals. This is the only right that is not per collection.
@@ -168,7 +166,7 @@ embedding, not insertion.
   (a T4 on ml.cern.ch) reads the stored documents from the service, chunks them with
   the shared chunker library, embeds through a self-hosted
   OpenAI-compatible server (vLLM, 14.3) next to it, and posts batches of chunks with their vectors to
-  `POST /collections/{name}/indexes/{index}/chunks`. Each batch states the document id,
+  `POST /collections/{name}/index/chunks`. Each batch states the document id,
   the document `version` (the SHA-256 of its text, 9.2), the chunker version and the
   embedding fingerprint (14.3). The server rejects a batch
   whose fingerprint or chunker version differs from the index's, inserts with COPY, and
@@ -204,14 +202,13 @@ embedding, not insertion.
   upstream repository (`md/manifest.jsonl`) is the natural driver: the CLI compares
   its hashes with `GET /collections/{name}/documents?fields=hash` and posts only the
   difference.
-- **Re-embedding.** A model change is a new index (section 3), created by an admin and
-  filled by the worker, or by the server from the stored documents (3.5), while the old
-  one stays the default. When the new index is complete, the admin switches the default
-  and deletes the old index. No staging table is needed; the index is the staging area.
+- **Re-embedding.** A model change is a rebuild of the index (3.5), started by an admin
+  and filled by the worker, or by the server from the stored documents. Lexical search
+  goes on meanwhile. Where the vector leg must not be interrupted, a copy of the
+  database is rebuilt and the service switched to it (3.7).
 - **Credentials.** The worker uses a personal token with role ceiling `write` and
-  pattern `delphi/*`, created on the `/me` page with an expiry of a few days; posting
-  chunks needs `write`, also into a new index (3.5). Creating that index and switching
-  the default need `admin`. The token never leaves the user's namespace on ml.cern.ch.
+  pattern `delphi/*`, created with an expiry of a few days; posting
+  chunks needs `write`. Starting a rebuild (3.5) needs `admin`. The token never leaves the user's namespace on ml.cern.ch.
 
 ### 1.7 Standalone interface
 
@@ -224,8 +221,10 @@ Kept minimal. All of it is also available to OIDC deployments.
   per visible collection), `GET /me/tokens`, `POST /me/tokens` (label, expiry, optional
   role ceiling and collection pattern; returns the secret once), `DELETE /me/tokens/{id}`.
 - HTTP, for collection admins: `GET/POST/DELETE /collections/{name}/grants`.
-- One static HTML page (`/ui/me`) over those endpoints, so a user can log in through
-  OIDC when configured, see their collections, and create or revoke tokens. No framework.
+- No web page. The core has no user interface: signing in and managing tokens in a
+  browser belong to the general UI (pg-retrieve-chat), which calls `/me` and
+  `/me/tokens` with the signed-in user's OIDC token. Without that UI, tokens are made
+  with the CLI or over HTTP.
 
 **Details (decided 2026-11-29, when implementing tokens):**
 
@@ -244,8 +243,8 @@ Kept minimal. All of it is also available to OIDC deployments.
   administer the service. Likewise only an unrestricted token may create or revoke
   tokens (`/me/tokens`); otherwise a restricted token could mint an unrestricted one.
 - **Reserved segments.** Collection names may contain `/`, so the words that follow a
-  collection in the API (`grants`, `documents`, `indexes`, `lexicons`, `profiles`,
-  `diff`, `default-index`) may not be a segment of a collection name.
+  collection in the API (`grants`, `documents`, `index`, `lexicons`, `profiles`,
+  `diff`) may not be a segment of a collection name.
 - **Patterns.** A grant or token pattern is a collection name, matching that collection
   only, or a prefix with `/*` (`delphi/*`), matching every collection below it but not
   `delphi` itself. There is no pattern for all collections; service administrators have
@@ -274,11 +273,10 @@ principal_groups(principal_id, group_name, source, confirmed_at,
 tokens(id, principal_id, hash UNIQUE, label, created_at, expires_at, last_used_at,
        role_ceiling, collection_pattern, full_text, revoked_at)   -- full_text: 1.13
 group_members(group_name, principal_id)            -- static provider only
-collections(id, name UNIQUE, description, default_index_id, created_at)
-indexes(id, collection_id, name, chunker, chunker_version, embed_model,
+collections(id, name UNIQUE, description, created_at)
+indexes(id, collection_id UNIQUE, chunker, chunker_version, embed_model,
         embed_fingerprint, embed_dim, normaliser, normaliser_version,
-        lexicon_id NULL, lexical_backend, status, created_at,
-        UNIQUE (collection_id, name))
+        lexicon_id NULL, lexical_backend, created_at)     -- one per collection (3)
 lexicons(id, collection_id NULL, name, version, hash, body jsonb, created_by,
          created_at, UNIQUE (collection_id, name, version))   -- NULL = service scope
 grants(id, subject_kind {principal,group}, subject, collection_pattern, role,
@@ -287,7 +285,7 @@ audit(id, at, principal_id, action, collection, object_id, outcome, detail)
 ```
 
 Documents reference `collections.id`; chunks and vectors reference `indexes.id`. A
-document belongs to exactly one collection and appears in every index of it.
+document belongs to exactly one collection.
 
 ### 1.10 Configuration
 
@@ -303,7 +301,6 @@ auth:
       name_claim: name
       email_claim: email
       username_claim: cern_upn
-      ui_client_id: pg-retrieve-ui   # a public client for the /ui/me page (1.12)
       groups:
         - source: ldap
           url: ldaps://xldap.cern.ch
@@ -316,7 +313,6 @@ auth:
       discovery: https://auth.example.org/application/o/pg-retrieve/.well-known/openid-configuration
       audiences: [pg-retrieve]
       username_claim: preferred_username
-      ui_client_id: pg-retrieve-ui
       groups:
         - source: claim
           path: groups
@@ -353,8 +349,11 @@ Decided here, change if wrong:
 - No anonymous access (decided 2026-11-16): social login through CERN SSO covers
   outside readers.
 - Bulk loads go through the API with precomputed vectors (decided 2026-11-16), see 1.6.
-- OIDC with PyJWT, LDAP with bonsai as an optional extra, and the `/ui/me` page signing
-  in with PKCE in the browser (decided 2026-12-05), see 1.12.
+- OIDC with PyJWT and LDAP with bonsai as an optional extra (decided 2026-12-05), see
+  1.12.
+- The core serves no web page (decided 2026-12-23). The `/ui/me` page of 2026-12-05,
+  with its sign-in and `/ui/config`, is dropped: personal tokens are part of the general
+  UI, and tests use a fixed token from the environment (`PG_RETRIEVE_TOKEN`).
 - Restricted text depends on the caller: every document is indexed, but the text of a
   document whose configured rights field is not open reaches only `full_text` tokens,
   an agent acting with one on a user's behalf, and the collection's writers; others get
@@ -386,8 +385,6 @@ this step.
 | `leeway` | 60 | seconds of clock skew allowed on `exp`, `nbf` and `iat` |
 | `timeout_ms` | 5000 | for discovery and JWKS requests |
 | `name_claim`, `email_claim`, `username_claim` | `name`, `email`, `preferred_username` | 1.3 |
-| `ui_client_id` | null | public client of the `/ui/me` page; null: the page does not offer this issuer |
-| `ui_scopes` | `openid profile email` | scopes the page asks for |
 | `groups` | `[]` | group sources of this issuer's principals (1.4) |
 
 **Discovery and keys.**
@@ -484,30 +481,8 @@ nothing (fail closed), as in 1.4. `/ready` lists each source's last failure.
 user's `groups_obj`. Exactly one user must match, otherwise no groups. To be checked
 against the Authentik version deployed.
 
-**The `/ui/me` page.**
-
-- One static HTML page with its script, served by the service, no framework and no
-  external scripts. A Content-Security-Policy allows scripts from the service only and
-  connections to the service and the configured issuers' endpoints.
-- `GET /ui/config`, without authentication like `/health`, returns for each issuer with
-  a `ui_client_id` its name, `authorization_endpoint`, `token_endpoint`,
-  `end_session_endpoint`, client id and scopes. It reveals nothing beyond what the
-  discovery documents publish.
-- Sign-in is the authorization-code flow with PKCE (`S256`), `state` and `nonce`, as a
-  public client without a secret. The redirect URI is the page itself and must be
-  registered with the identity provider, which must allow the page's origin for the
-  token request (CORS).
-- The access token is kept in the tab's `sessionStorage` and sent as the bearer. No
-  refresh token is asked for; when the token expires, the user signs in again. Sign-out
-  clears the storage and, when the issuer has one, goes to `end_session_endpoint`.
-- The access token must carry an audience the service accepts: an audience mapper on
-  the UI client (Keycloak) or the UI client id listed in `audiences`.
-- Without OIDC, or for a service account, the page also accepts a pasted pg-retrieve
-  token, so a standalone deployment can use it.
-- From there the page shows `/me` and lets the user create and revoke tokens (1.7).
-
-**Tokens passed on by other services.** pg-retrieve-agent sends the user's access token
-on to the core. The core accepts it when its `aud` is in `audiences`; it does no token
+**Tokens passed on by other services.** pg-retrieve-chat and pg-retrieve-agent send the
+user's access token on to the core. The core accepts it when its `aud` is in `audiences`; it does no token
 exchange itself.
 
 **Tests.** A test issuer with a generated RSA key, its discovery document and JWKS
@@ -545,19 +520,6 @@ an httpx mock for Authentik. No network.
 - Tests: a fake directory for the unit tests, and `scripts/test-ldap.sh` starting an
   OpenLDAP with a throwaway CA for live tests (LDAPS, StartTLS, bind, an untrusted
   certificate, paging), run in CI as well.
-- The page is three files, `/ui/me`, `/ui/me.js` (an ES module) and `/ui/me.css`, served
-  from the package with `Cache-Control: no-cache`, `X-Content-Type-Options: nosniff` and
-  `Referrer-Policy: no-referrer`. The page's policy is `default-src 'none'`, scripts,
-  styles and images from `'self'`, `connect-src` `'self'` plus the origins of the
-  offered issuers' token endpoints, `base-uri`, `form-action` and `frame-ancestors`
-  `'none'`. It calls the API by relative URLs, so it works behind a path prefix.
-- `/ui/config` leaves out issuers whose discovery document cannot be read, trying them
-  again at most once a minute, as token checks do.
-- The page checks `state`, and the ID token's `nonce` when one is returned (its
-  signature is not checked there: the service validates the access token). It shows
-  only tokens that are not revoked, and hides token management when the bearer is a
-  restricted token. Sign-out sends `client_id`, `post_logout_redirect_uri` and, when
-  available, `id_token_hint` to the `end_session_endpoint`.
 - The service builds its lookup sources at start: a missing bonsai or a missing secret
   stops it there, not at the first request.
 
@@ -645,8 +607,8 @@ show the raw text.
 
 ### 2.2 Interface
 
-A normaliser is a plugin, loaded through a Python entry point, selected per index
-(section 3):
+A normaliser is a plugin, loaded through a Python entry point, selected in the index
+settings (section 3):
 
 ```python
 class Normaliser(Protocol):
@@ -676,9 +638,8 @@ lexicon version the index names (2.6); it never reads files.
   index, and on the lexical query before `to_tsquery` or the BM25 query. Nothing else
   calls it.
 - The index stores `normaliser`, `normaliser_version` and, for normalisers that use
-  one, the exact lexicon version (2.6). A mismatch at ingest is an error. A new normaliser version means a new index; it can share nothing with the old
-  one at the interface level, though an implementation may copy vectors when only the
-  normaliser differs.
+  one, the exact lexicon version (2.6). A mismatch at ingest is an error. A new
+  normaliser version takes effect with a rebuild (3.5), which keeps chunks and vectors.
 
 Built-ins:
 
@@ -793,15 +754,15 @@ vocabulary.
   upload creates the next version with its content hash, and nothing is edited in place.
 - **Scope.** A lexicon belongs either to one collection or to the service.
   - Collection lexicons are uploaded by an `admin` of that collection and can be used
-    only by indexes of that collection.
-  - Service lexicons are uploaded by service administrators and can be used by any index.
+    only by the index of that collection.
+  - Service lexicons are uploaded by service administrators and can be used by every index.
   - The package ships the `physics` lexicon (the DELPHI vocabulary exported from the
     sibling repository). The service registers it as a service lexicon at start-up when
     its hash is not yet present, so a fresh installation works without an upload.
-- **Indexes pin a version.** Creating an index names a normaliser and, if it uses one, a
+- **An index pins a version.** Its settings name a normaliser and, if it uses one, a
   lexicon reference `name@version` or `name@latest`. The reference is resolved once, at
-  creation, to an exact version; `latest` never moves an existing index. A lexicon change
-  is therefore a new index (section 3.5), which rebuilds only lexical data.
+  creation or rebuild, to an exact version; `latest` never moves an existing index. A
+  lexicon change is therefore a rebuild (3.5), which redoes only the lexical data.
 - **Validation.** On upload the server checks the JSON against the schema of 2.3, rejects
   unknown sections, rejects regexes in collection lexicons, and enforces a size limit
   (`lexicon.max_bytes`, default 1 MB). The normaliser factory must accept it.
@@ -853,165 +814,193 @@ The response of an upload and a fetch carries `name`, `version`, `hash`, `scope`
 - The normaliser interface has `split` beside `normalize` (decided 2026-12-02), because
   the two-part index of 2.4 needs to know which tokens are symbols.
 
-## 3. Indexes
+## 3. The index of a collection
 
 ### 3.1 Purpose
 
-Evaluation needs several chunkers, embedding models and normalisers side by side over the
-same documents, selectable per request, without redeploying. qmd did this with two whole
-indexes (`gemma`, `qwen`) over the same collections. pg-retrieve makes the index a named
-object under a collection.
+The index is everything derived from a collection's documents to make them searchable:
+chunks, vectors and lexical data, and the settings that decide them. Every collection has
+exactly one. It can be recomputed from the stored documents at any time.
+
+Comparing chunkers, embedding models or normalisers, and going back to an earlier state,
+are done with a copy of the database (3.7), not with several indexes side by side.
 
 ### 3.2 Definition
 
-An index belongs to one collection and bundles everything that decides what is stored:
-
 | Field | Meaning |
 |---|---|
-| `name` | unique within the collection, for example `default`, `qwen06`, `sem-chunks`, `nonorm` |
 | `chunker`, `chunker_options`, `chunker_version` | the chunker plugin, its options with defaults filled in, and the version string that covers both (12.2) |
 | `embed_model`, `embed_fingerprint`, `embed_dim` | the embedding model, its fingerprint and full model entry (14.3), and the vector dimension; all three `null` for a lexical-only index |
 | `normaliser`, `normaliser_version`, `lexicon` | the lexical normaliser and the exact lexicon version it uses (section 2) |
 | `lexical_backend` | `tsvector` or `pg_textsearch` (section 6), never `auto` |
-| `status` | `building`, `ready`, `retired` (3.5) |
 
 A lexical-only index has chunks and lexical data but no vectors; the vector leg skips it,
 and a document in it is complete when it is `lexical` (10.3).
 
-Documents are shared: one copy of the Markdown per collection, with its metadata,
-outline and line numbering. Chunks, vectors, the HNSW index and the lexical index belong
-to an index. A document appears in every index of its collection once that index has
-been filled for it.
+Documents are not part of the index: the Markdown, its metadata, outline and line
+numbering are stored once and survive every rebuild.
 
 Everything that changes the stored or embedded text of a chunk, including any context
 added to it (12.8), is part of the chunker and its version; nothing outside these fields
 may change it (8.7).
 
-Query expansion and reranking are not part of an index. They change nothing that is
+Query expansion and reranking are not part of the index. They change nothing that is
 stored and remain per-request switches.
 
-### 3.3 Default and selection
+### 3.3 Creation and reporting
 
-- Every collection has exactly one default index, and it is `ready`. `POST /collections`
-  creates a `default` index in the same transaction, from the service configuration
-  (`index.defaults`: chunker and options, embedding model or `null`, normaliser, a
-  lexicon reference such as `physics@latest`, and the lexical backend), resolved as in
-  3.5. The collection is empty, so the index starts `ready`. With `embedding: null`, the
-  default of the built-in configuration, that index is lexical-only.
-- `search`, `get_chunk` and `outline` take an optional `index` name and fall back to the
-  default. A request naming an index that is not `ready` is an error. The HTTP and MCP
-  interfaces expose the parameter; the MCP tool description says to omit it unless an
-  evaluation asks for a specific index.
-- A search over several collections uses each collection's default unless the request
-  names an index, in which case every named collection must have an index of that name.
-- Every result and `/info` reports the index that answered, with its fingerprint, so an
-  evaluation run records exactly what it measured.
+- `POST /collections` creates the index in the same transaction, from the service
+  configuration (`index.defaults`: chunker and options, embedding model or `null`,
+  normaliser, a lexicon reference such as `physics@latest`, and the lexical backend).
+  With `embedding: null`, the default of the built-in configuration, it is lexical-only.
+  A collection that needs other settings is rebuilt with them (3.5) while it is empty,
+  which is immediate.
+- The server resolves the settings once and stores the result: the chunker options with
+  defaults filled in and the `chunker_version` (12.2), the model's fingerprint and full
+  entry (14.3), the exact lexicon version, and `auto` as the backend detected now (6.2).
+  Later configuration changes never alter an existing index; only a rebuild does.
+- It refuses (422) an unknown chunker, model, normaliser or lexicon, invalid chunker
+  options, a model whose input limit the chunks cannot fit (12.8), and a dimension above
+  pgvector's HNSW limit for `index.vector_type` (3.6).
+- Collections of one service may have different settings. A search over several uses the
+  index of each; fusion works on ranks (13.6).
+- `GET /collections/{c}/index` (`read`) returns the settings, the document counts per
+  state (10.3), the lexical statistics (6.5) and, for a worker, the stored model entry
+  (10.4). Every search response and `/info` report the settings of the indexes that
+  answered (chunker version, fingerprint, normaliser version), so an evaluation run
+  records exactly what it measured.
 
 ### 3.4 Identifiers
 
-- Document ids are the ingest ids (section on corpus) and are the same in every index.
-- Page numbers come from the document and are the same in every index.
+- Document ids are the ingest ids (section on corpus) and do not depend on the index.
+- Page numbers come from the document and do not depend on the index.
 - A chunk id is derived from the document id, the document `version` (its content
   hash), the chunker version and the chunk sequence number (9.2). The document id is
   part of it because two documents of a collection may have the same text, and their
-  chunks must not share ids. It is stable across re-ingests of the same index and
-  differs between indexes with different chunkers. Comparisons between indexes are
-  therefore made at document or page level, not by chunk id.
+  chunks must not share ids. It is stable across re-ingests and across rebuilds that
+  keep the chunker, and differs between chunkers. Comparisons between two databases with
+  different chunkers are therefore made at document or page level, not by chunk id.
 
-### 3.5 Lifecycle
+### 3.5 Rebuilding
 
-Rights: creating, changing the status of, switching to and deleting an index need
-`admin` on the collection. Filling one with chunk batches needs `write`, as every ingest
-does (10.4), so a worker's token needs no more than `write`. Listing and reading indexes
-needs `read`.
+`POST /collections/{c}/index:rebuild` (`admin`) changes the settings and recomputes what
+depends on them. Body, all fields optional:
 
-1. `POST /collections/{name}/indexes` creates the index in status `building`. Body:
+```
+{
+  "chunker": "markdown",
+  "chunker_options": {"max_chars": 3000},
+  "embedding": "qwen3-06b",            // a name from models.embedding, or null
+  "normaliser": "physics",
+  "lexicon": "physics@latest",         // name@version or name@latest, or null
+  "lexical_backend": "auto",           // auto, tsvector or pg_textsearch
+  "fill": "server"                     // "server" (default) or "none"
+}
+```
 
-   ```
-   {
-     "name": "qwen06",                    // required, unique in the collection
-     "chunker": "markdown",               // default: index.defaults
-     "chunker_options": {"max_chars": 3000},
-     "embedding": "qwen3-06b",            // a name from models.embedding, or null
-     "normaliser": "physics",
-     "lexicon": "physics@latest",         // name@version or name@latest, or null
-     "lexical_backend": "auto",           // auto, tsvector or pg_textsearch
-     "fill": "server"                     // "server" (default) or "none"
-   }
-   ```
+- **Settings.** An omitted field keeps its stored value; `embedding` and `lexicon` given
+  as `null` become `null`. All of them are resolved again as in 3.3 against the current
+  code and configuration, except that an omitted lexicon keeps its exact version. An
+  empty body therefore brings an index up to date after a chunker upgrade or a changed
+  model entry. When nothing differs, the call does nothing and returns
+  `"changed": false`.
+- **Only what the change invalidates is removed**, in one transaction with the new
+  settings, and the queue (10.3) fills in what is missing:
 
-   Omitted fields take the values of `index.defaults`; `embedding` and `lexicon` given
-   as `null` stay `null`. The server resolves everything once and stores the result:
-   the chunker options with defaults filled in and the `chunker_version` (12.2), the
-   model's fingerprint and full entry (14.3), the exact lexicon version, and `auto` as
-   the backend detected now (6.2). Later configuration changes never alter an existing
-   index. It refuses (422) an unknown chunker, model, normaliser or lexicon, invalid
-   chunker options, a model whose input limit the chunks cannot fit (12.8), and a
-   dimension above pgvector's HNSW limit for `index.vector_type` (3.6). It creates the
-   vector table and its HNSW index (9.2) in the same transaction.
-2. Filling. With `fill: "server"` the server puts every document of the collection into
-   its embedding queue for the new index (10.3), which chunks, indexes and embeds them
-   from the stored text. This needs no client and is the usual way to re-chunk, change
-   a normaliser, or re-embed through the configured endpoint. With `fill: "none"` a
-   worker fills it with `POST /collections/{name}/indexes/{index}/chunks` (1.6, 10.4),
-   for models only a GPU host runs. Either way, documents written later are filled as
-   for every index (10.2). Lexical search in the index works for a document before its
-   vectors arrive.
-3. `GET /collections/{name}/indexes/{index}` reports the counts per state (10.3) and,
-   for a worker, the stored model entry (10.4).
-   `PUT /collections/{name}/indexes/{index}/status` with `{"status": "ready"}` marks it
-   ready when the admin is satisfied; the server does not require every document to be
-   complete.
-4. `PUT /collections/{name}/default-index` with `{"index": "qwen06"}` switches the
-   default. The target must be `ready`. Readers notice nothing except different results.
-5. `DELETE /collections/{name}/indexes/{index}` removes chunks, vectors, the vector table
-   and the lexical data. The default index cannot be deleted (409).
+  | Changed | Removed | Search meanwhile |
+  |---|---|---|
+  | embedding only | vectors | lexical search unaffected; the vector leg finds a document again when it is `ready` |
+  | normaliser, lexicon or lexical backend only | lexical data, BM25 statistics | vector search unaffected; the lexical leg finds a document again when its lexical data is rebuilt |
+  | chunker or its options | chunks, vectors and lexical data; served chunk ids go to `chunk_history` | a document is found again as it is processed |
 
-Status transitions are `building` → `ready` → `retired` and back from `retired` to
-`ready`. A `building` or `retired` index cannot be searched (3.3), but it is still filled,
-so a retired index can return to service. The default index cannot be retired (409).
-Writes and fills continue for every status.
-
-Readers of a collection can list its indexes with their status, so an evaluation can
-discover what is available. Re-embedding after a model change is this lifecycle: new
-index, fill, switch, delete the old one.
+  Changes of the first two kinds together remove both vectors and lexical data and keep
+  the chunks. A new embedding model gets a new vector table with its HNSW index (9.2).
+  Chunks of a version still being built, and of the older version it was to replace, are
+  removed in every case, so that no document serves a mixture; it starts again from the
+  stored text.
+- **`fill`.** With `server` the service does all the work from the stored documents; no
+  client is needed. With `none` it leaves chunking and embedding to a worker (10.4), for
+  bulk work or for models only a GPU host runs. Lexical data of chunks that are kept is
+  always rebuilt by the server, since it needs no model.
+- **Never mixed.** Vectors of two fingerprints cannot meet: the old ones are gone before
+  the first new one is stored, a batch with the old fingerprint or chunker version is
+  rejected (10.4), and queue work claimed before the rebuild is discarded when it
+  finishes.
+- **Search is degraded until the rebuild completes**, as the table says, and there is no
+  way back except another rebuild or a backup. The response says how many documents are
+  affected; `GET /collections/{c}/index` shows the progress. When a gap is not
+  acceptable, rebuild a copy and switch to it (3.7).
 
 ### 3.6 Storage
 
-Every index duplicates chunks and vectors. For the DELPHI corpus one 1024-dimensional
-index is about 600 MB of vectors plus an HNSW index of similar size; a 768-dimensional
-one about three quarters of that. DBOD caps `shared_buffers` at 2 GB, so three or four
-full-size indexes fit on disk but are not all hot at once. Mitigations, in order:
-
-- store vectors as `halfvec` (supported by pgvector, including HNSW), which halves
-  both the data and the index;
-- run chunking and normaliser experiments on a sample collection rather than the full
-  corpus;
-- retire experimental indexes when the evaluation is done.
-
-A normaliser-only variant still needs its own chunks (text only, no vectors), which is
-cheap; sharing vectors between such indexes is a possible optimisation, not part of the
-interface.
+For the DELPHI corpus a 1024-dimensional index is about 600 MB of vectors plus an HNSW
+index of similar size; a 768-dimensional one about three quarters of that. Vectors are
+stored as `halfvec` by default (supported by pgvector, including HNSW), which halves both.
 
 pgvector's HNSW index takes at most 2,000 dimensions for `vector` and 4,000 for
-`halfvec`, so index creation refuses a model above the limit of the configured
-`index.vector_type`. The HNSW index is created with the vector table and filled as
-vectors arrive. Building it once after a bulk load instead is faster and a possible
-optimisation, to be measured before it changes the lifecycle.
+`halfvec`, so a model above the limit of the configured `index.vector_type` is refused.
+The HNSW index is created with the vector table and filled as vectors arrive. Building it
+once after a bulk load instead is faster and a possible optimisation, to be measured
+before it changes the rebuild.
 
-### 3.7 Decisions taken
+### 3.7 Backup, restore and comparing settings
 
-- The index, not the collection, carries chunker, embedding model and normaliser
-  (decided 2026-11-16). Sections 1 and 2 were adjusted accordingly.
-- Re-embedding is a new index plus a default switch, replacing the staging table of an
-  earlier draft of section 1.6.
+The service has no backup function of its own. All its state is in one database schema
+(9.4), so PostgreSQL's `pg_dump` and `pg_restore` are the backup, run by whoever operates
+the database. The manual gives the recipe; the rules are:
+
+- **Backup.** `pg_dump --format=custom --schema=<database.schema>` is a consistent
+  snapshot while the service runs. It holds documents, chunks, vectors and settings, so a
+  restore needs no model call. HNSW indexes are not in the dump as data; the restore
+  builds them again, which takes most of its time.
+- **Restore into another database**, never over the live one: a restore also takes
+  documents, grants and tokens back to the time of the dump. The target needs the
+  extensions of 9.4 first, since a dump of one schema does not include them. A dump of an
+  older schema version is brought up to date by `pg-retrieve migrate`; a newer one than
+  the code knows is refused (9.4).
+- **A dump is as confidential as the database.** It contains the text of restricted
+  documents, names and email addresses, and token hashes. A restored copy accepts every
+  token that was valid at the time of the dump, including ones revoked since.
+- **Configuration is not in the dump.** The service on the copy needs a model entry with
+  the fingerprint the index stores, or its vector leg is unavailable (14.3).
+
+**Comparing settings.** Restore a backup into a second database, run a second instance of
+the service on it, and rebuild its collections with the settings to test. The evaluation
+sends the same requests to both URLs and records both `/info` responses. The second
+instance can be small and is removed afterwards. For chunker and normaliser experiments a
+collection with a sample of the documents is often enough, and needs no second instance.
+
+**Changing a large collection without a gap.** The same, followed by a switch:
+
+1. back up, restore into a second database, start a second instance on it, rebuild there;
+2. run the ingestion chain against the copy: `diff` (10.5) finds the documents changed
+   since the backup. Changes of grants, tokens and collections since then are not carried
+   over and must be repeated;
+3. point the service at the new database and keep the old one until the new one has
+   proved itself. Going back is pointing at the old one.
+
+### 3.8 Decisions taken
+
+- **One index per collection (decided 2026-12-23).** Replaces the named indexes of
+  2026-11-16, with their default, their `building`, `ready` and `retired` states and the
+  `index` parameter of search and reading. Their two uses, comparing settings and
+  changing a model without a gap, are rare operations by an administrator, and a copy of
+  the database serves both without every client seeing the concept. The price is a
+  second instance while comparing, and degraded search during a rebuild in place.
+- No backup command in the service: `pg_dump` does it, and the service would need
+  storage it does not have (decided 2026-12-23).
+- The settings belong to the index and not to the service, so collections with different
+  settings share one service.
 - Query expansion and reranking stay per-request switches outside the index.
-- Decided 2026-12-02, before implementing indexes: chunk ids include the document id;
-  filling an index with chunk batches needs `write`, everything else in 3.5 `admin`;
-  a new index is filled by the server from the stored documents unless `fill: "none"`;
-  a collection's default index is created with it and is always `ready`; an index
-  stores its resolved settings and never follows later configuration changes; the
-  status transitions of 3.5.
+- Kept from 2026-12-02: chunk ids include the document id; filling with chunk batches
+  needs `write`, changing the settings `admin`; the server fills from the stored
+  documents unless `fill: "none"`; an index stores its resolved settings and never
+  follows later configuration changes.
+- **Migration.** A new numbered file (9.4) drops `indexes.name`, `indexes.status` and
+  `collections.default_index_id` and makes `indexes.collection_id` unique. It stops with
+  the names of the collections that have more than one index, instead of choosing one:
+  the administrator deletes the extra ones with the old version first. Everything in a
+  collection with a single index is kept.
 
 ## 4. MCP server
 
@@ -1029,7 +1018,7 @@ HTTP API (section 1.5). What an agent may do on a collection follows only from i
 principal's roles, through users and groups, and from its token's ceiling: `read` allows
 the reading tools. The core MCP server is read-only; document writes over MCP are a
 pg-retrieve-wiki tool, which calls the core's write API (8.5). There are no special
-collection kinds. Bulk ingest, index lifecycle and grants stay on the HTTP API and the
+collection kinds. Bulk ingest, index rebuilds and grants stay on the HTTP API and the
 CLI, never on MCP.
 
 ### 4.2 Transports and authentication
@@ -1084,7 +1073,7 @@ restricted text is enabled, the text of restricted documents is limited by calle
 Enabled packages add tools and fields to `outline` (section 8).
 
 **`list_collections`** — the readable collections with description, document count,
-default index, the other indexes and their status, the filterable metadata fields
+the index settings, the filterable metadata fields
 with example values (qmd's `metadata` discovery), and the profile's `guidance` (7.5).
 No parameters.
 
@@ -1098,7 +1087,6 @@ No parameters.
 | `hyde` | string | optional hypothetical passage for the vector leg |
 | `collections` | list | names or prefixes (`delphi/*`); default all readable |
 | `filters` | object | metadata filters: `year`, `kind`, `language`, `topics`, `detectors`, ... (field list from `list_collections`) |
-| `index` | string | named index; omit for the default (section 3.3) |
 | `mode` | enum | `lex`, `vec`, `hybrid` (default) |
 | `rerank` | bool | default from config |
 | `limit` | int | default 10, max 50 |
@@ -1112,7 +1100,7 @@ with the error code of 11.1 (`invalid_filter: ...`).
 
 At least one of `query`, `lex`, `vec` is required. Each hit returns the chunk id, document
 id, title, collection, heading path, line range, page range, a snippet, and the score
-components (`bm25`, `vector`, `rrf`, `rerank`). The response names the index used and
+components (`bm25`, `vector`, `rrf`, `rerank`). The response gives the index settings used and
 whether expansion and reranking ran. The score components are named as in 13.9 (`lex`
 with its ranker, `vector`, `rrf`, `rerank`, `final`).
 
@@ -1120,12 +1108,12 @@ with its ranker, `vector`, `rrf`, `rerank`, `final`).
 `sort` (`year`, `title`), `limit`, `cursor`. Returns id, title, year, kind, language,
 one-line summary when a card exists.
 
-**`outline`** — the entry point for reading. Parameter `doc_id`, optional `index`.
+**`outline`** — the entry point for reading. Parameter `doc_id`.
 Returns:
 
 - the frontmatter metadata and the card summary when present;
 - the heading tree, each node with its number when the document has one, title, level,
-  line range, page range, character count, and the chunk ids it spans in the chosen index;
+  line range, page range, character count, and the chunk ids it spans;
 - total lines, characters and pages.
 
 The heading tree is computed at ingest by the same heading pass the chunker uses, so
@@ -1151,7 +1139,7 @@ arithmetic. Lines are returned with their line numbers, so a citation can point 
 the range.
 
 **`get_chunk`** — one chunk by id, with its text, provenance, and the ids of the previous
-and next chunk in the same index, so an agent can read around a search hit.
+and next chunk, so an agent can read around a search hit.
 
 ### 4.5 Resources
 
@@ -1170,7 +1158,7 @@ than call tools:
 Every piece of returned text carries `collection`, `doc_id`, `title`, `version`, `lines`
 (first and last line number), `pages` (first and last page, or `null` when unknown, never
 guessed; where the map has unknown stretches, the narrowest range certain to contain the
-text, 9.2), `heading_path`, and, for chunks, `chunk_id` and `index`. `outline` also returns
+text, 9.2), `heading_path`, and, for chunks, `chunk_id`. `outline` also returns
 the provenance of the document: how it arrived (ingest or API write), created and updated
 by which principal and token label, when, and, for documents written through
 pg-retrieve-wiki, their declared `sources`. Search hits carry
@@ -1185,9 +1173,8 @@ already in the DELPHI wiki remain valid.
   principal is configurable, off by default for reads.
 - A document or collection the principal cannot read returns the same error as one that
   does not exist.
-- A named index that is not `ready`, a `pages` selector without page data, or a section
-  that does not exist return an error that says what is available (the ready indexes,
-  the outline's section numbers).
+- A `pages` selector without page data, or a section that does not exist, returns an
+  error that says what is available (the outline's section numbers).
 - Expansion or rerank failures do not fail the call; the response says the stage was
   skipped, as in section 5 of the retrieval design.
 
@@ -1197,7 +1184,7 @@ already in the DELPHI wiki remain valid.
   core's single-document write API (8.5) (decided 2026-11-27; on 2026-11-25 they were
   moved out of the core into an in-repo extension, and decided 2026-11-17 before that). There are no collection kinds such as source or derived: the service stays
   generic, and a deployment expresses such distinctions through collections and grants.
-- Bulk ingest, index lifecycle and grants are not exposed over MCP.
+- Bulk ingest, index rebuilds and grants are not exposed over MCP.
 - Reading is bounded by a character cap with an explicit `next` selector, rather than
   trusting agents to request sensible ranges.
 - Line numbers include the frontmatter, for compatibility with qmd and the DELPHI wiki.
@@ -1252,20 +1239,20 @@ bodies as these tools (11.7).
   so it is independent of the index. Each node has `number` (or `null`), `title`,
   `level`, `lines`, `pages` (or `null`), `chars` (its length including subsections) and
   `children`. Text before the first heading, after the frontmatter, is a node with
-  `title` `null` and level 0 when it is not blank. The chunk ids are those of the chosen
-  index (default or named, `ready`, served version, 9.3) whose span overlaps the node's
+  `title` `null` and level 0 when it is not blank. The chunk ids are those of the
+  served version (9.3) whose span overlaps the node's
   own text before its first subsection, so a chunk appears under the section it reads,
   not under every ancestor. Besides the tree: `metadata` (lists longer than 10 items
   are cut to 10 and reported as `{"first": [...], "count": n}`), `aliases`,
-  `summary` (7.5), `total_lines`, `total_chars`, `total_pages`, the index used, and the
+  `summary` (7.5), `total_lines`, `total_chars`, `total_pages`, and the
   provenance `origin`, `created_by`, `created_at`, `updated_by`, `updated_at` (principal
   names). Token labels are not stored with documents and are not reported.
-- **`get_chunk`** takes `chunk_id`, optional `index`, `fields` and `text` (`full`,
+- **`get_chunk`** takes `chunk_id`, optional `fields` and `text` (`full`,
   default, or `snippet`: the first `search.snippet_chars` of the chunk). It looks the id
-  up in the named index, or in the default index of each readable collection, among the
-  served versions. The response has the citation fields with `chunk_id` and `index`, the
+  up in the readable collections, among the served versions. The response has the
+  citation fields with `chunk_id`, the
   chunk's text from the stored Markdown as in 13.9, `prev` and `next` (the neighbouring
-  chunk ids in the same index and version, or `null`) and the requested `fields`; for a
+  chunk ids in the same version, or `null`) and the requested `fields`; for a
   restricted document and a caller without full text, the limited snippet of 1.13. An id
   found only in `chunk_history` of a readable collection is the error `superseded` (HTTP
   410) with the document id, the version it came from, the current `version` and the
@@ -1280,7 +1267,7 @@ bodies as these tools (11.7).
   collection between pages may shift entries by a few, which an agent browsing can
   accept.
 - **`list_collections`** returns per readable collection: `name`, `description`,
-  `role`, `documents` (count), the default index and every index with its status,
+  `role`, `documents` (count), `index` (its settings, 3.2),
   `fields` (each declared field with its type and examples: the 5 most frequent values
   of keyword fields, the range of int and date fields, none for text and persons), the
   alias schemes, and `guidance` (7.5).
@@ -1328,8 +1315,8 @@ Measured on the DELPHI corpus (2026-11-18):
 
 ### 5.2 Chunker defaults
 
-How each part is indexed is a chunker option, so it is part of the index (section 3) and
-an evaluation can compare variants. The exact rules and thresholds are in 12.7. Defaults:
+How each part is indexed is a chunker option, so it is part of the index settings (section 3)
+and an evaluation can compare variants (3.7). The exact rules and thresholds are in 12.7. Defaults:
 
 - **Figures:** the image link is removed from the chunk text; the caption stays in the
   surrounding text chunk.
@@ -1345,7 +1332,7 @@ keeps every part in place, so reading a document is unchanged.
 
 ### 5.3 Decisions taken
 
-- Figure, table and equation handling is a chunker option per index, so it can be
+- Figure, table and equation handling is a chunker option, so it can be
   evaluated.
 - Element records, keys and embeds for these parts belong to pg-retrieve-wiki
   (decided 2026-11-27).
@@ -1373,10 +1360,10 @@ Two things are separate: what is stored (per index) and how it is ranked (per re
 | `pg_textsearch` | `bm25` | the extension's own index and scoring |
 
 - The index records its lexical storage, next to the normaliser (section 3.2). It is set
-  at index creation from `lexical.backend` in the configuration, with `auto` choosing
+  at creation or rebuild from `lexical_backend` in the index settings, with `auto` choosing
   `pg_textsearch` when the extension is installed and `tsvector` otherwise.
 - On `tsvector` storage the ranker is a per-request switch, `lex_ranker`, with the
-  default from `lexical.ranker` (initially `ts_rank_cd`). Switching needs no new index,
+  default from `lexical.ranker` (initially `ts_rank_cd`). Switching needs no rebuild,
   so an evaluation can compare both on identical data.
 - Results report the lexical score with the ranker that produced it.
 
@@ -1433,12 +1420,12 @@ reached.
 
 ### 6.5 Statistics refresh
 
-- Refreshed for an index when it is set to `ready`, and after writes to it, debounced
+- Refreshed for an index when it has none, and after writes to it, debounced
   to at most once per `lexical.bm25.refresh_interval` (default 10 minutes). The refresh
   runs in the service, not through `pg_cron`, so nothing depends on an extension.
 - A refresh replaces the index's rows in one transaction; searches see either the old
   or the new statistics.
-- While an index has no statistics yet (`building`, no refresh), the `bm25` ranker
+- While an index has no statistics yet (new, or its lexical data was rebuilt), the `bm25` ranker
   falls back to `ts_rank_cd` and the result says so.
 
 **Settled when implementing (2026-12-05).**
@@ -1456,8 +1443,8 @@ reached.
   transaction-level advisory lock per index and skip an index another replica is
   refreshing. A refresh runs with the statement timeout
   `lexical.bm25.refresh_timeout_s` (default 600).
-- **By hand.** `POST /collections/{c}/indexes/{index}:refresh-stats` (`write`) refreshes
-  at once, for an evaluation right after a bulk load. `GET .../indexes/{index}` reports
+- **By hand.** `POST /collections/{c}/index:refresh-stats` (`write`) refreshes
+  at once, for an evaluation right after a bulk load. `GET .../index` reports
   `lex_stats` (`n_chunks`, `avg_len`, `refreshed_at`), or `null` before the first
   refresh.
 - **Field weights.** The tsvector's weights (A for the heading line, C and D for the
@@ -1543,8 +1530,8 @@ A profile is a JSON object:
   enabled.
 - A collection names one profile version (`profile`, default `generic@latest`, resolved
   when the collection is created). Changing it needs `admin`.
-- Metadata and aliases belong to documents, not to indexes, so a profile change needs no
-  new index. The server re-derives filter values and aliases from the stored frontmatter
+- Metadata and aliases belong to documents, not to the index, so a profile change needs no
+  rebuild. The server re-derives filter values and aliases from the stored frontmatter
   in the background; the collection reports progress, and filters use the old values
   until it completes. Until the service has background jobs, the re-derivation runs in
   the request (`PATCH /collections/{c}` with `profile`), in one transaction: a change
@@ -1744,7 +1731,7 @@ What pg-retrieve-wiki and similar packages may rely on:
 - **Stable `doc_id`** per document, surviving re-ingest (3).
 - **`version`** of a document: a content hash, returned by every read and write.
 - **Span addressing** independent of chunking: lines, sections and pages (4), never chunk
-  ids. Chunks are an index, and there may be several sets of them per document.
+  ids. Chunks are derived data, and a rebuild (3.5) may replace them.
 - **Read by id** with the reader's access applied (library, HTTP, MCP).
 - **Single-document write and delete** in collections where the caller has `write`: the
   library and HTTP API replace a document with a `version` check (a stale version fails
@@ -1911,7 +1898,7 @@ current.
   improve retrieval without the core knowing about links.
 - There is no `chunk_context` hook (decided 2026-11-29, resolving 8.8 item 5). Whatever
   changes the text that is embedded or indexed belongs to the chunker, so its version is
-  in `chunker_version` and a change means a new index (3.2). Context that only travels
+  in `chunker_version` and a change means a rebuild (3.5). Context that only travels
   with a hit is document metadata, returned with `fields` (11.3). Keeping hook output out
   of indexed text means a package upgrade or a renamed parent topic never makes an index
   stale behind its fingerprint.
@@ -2041,8 +2028,7 @@ document_changes(seq bigserial PRIMARY KEY, collection_id, doc_id, version NULL,
 ```
 
 - **`text`** is the Markdown file as stored, frontmatter included, with line endings
-  normalised to `\n`. Line numbers count its lines (4.6). It is stored once per
-  collection, not per index.
+  normalised to `\n`. Line numbers count its lines (4.6).
 - **`version`** is the SHA-256 of `text` in hex. It changes when the text or the
   frontmatter changes. `metadata_hash` is the SHA-256 of the canonical JSON (sorted keys,
   no whitespace, UTF-8) of the payload objects `metadata`, `aliases`, `pages` and `source`
@@ -2089,19 +2075,20 @@ document_changes(seq bigserial PRIMARY KEY, collection_id, doc_id, version NULL,
   work to do for it), `attempts`, `lease_until` (a claim or a retry delay) and
   `n_chunks` (the count announced by chunk batches, 10.4), and `truncated` (chunks of
   the current version counted as truncated, 12.8).
-- **Vectors** live in one table per index, created with the index, because the dimension
-  is a column type: `chunk_vectors_<index_id>` with a `halfvec` or `vector` column
+- **Vectors** live in one table per index, created with the index and replaced when a
+  rebuild changes the embedding model (3.5), because the dimension is a column type: `chunk_vectors_<index_id>` with a `halfvec` or `vector` column
   (config `index.vector_type`, default `halfvec`) and an HNSW index with cosine distance.
   The service needs `CREATE` rights in its own schema, not superuser rights.
-- **`chunk_history`** records, for chunks that a new version has replaced, the document,
+- **`chunk_history`** records, for chunks that a new version or a rebuild with another
+  chunker has replaced, the document,
   the old version and the lines they covered, kept for `chunks.history_days` (default
   30). It lets `get_chunk` answer a stale id helpfully (11.4).
 - **`document_changes`** is the change feed (10.6).
 
 ### 9.3 Visibility of versions
 
-A document has one current `version`. Each index serves chunks of the version recorded in
-`document_index_state` for that index, so a new version's chunks can be built while the old
+A document has one current `version`. The index serves chunks of the version recorded in
+`document_index_state`, so a new version's chunks can be built while the old
 ones still answer (10.3). Searches, `get_chunk` and `outline` read through that state.
 
 - **The served version** is `document_index_state.version`. Every leg selects chunks with
@@ -2151,7 +2138,8 @@ ones still answer (10.3). Searches, `get_chunk` and `outline` read through that 
   development) applies them, `check` refuses to start while any is pending. `/ready`
   fails while the schema is behind the code (14.7).
 - **Not migrations.** The per-index vector tables `chunk_vectors_<index_id>` and their
-  HNSW indexes are created and dropped with the index (9.2), by the service.
+  HNSW indexes are created and dropped by the service, with the index or by a rebuild
+  (3.5, 9.2).
 - **Derived filter values.** The profile's declared fields (7.3) are stored per document
   as `fields jsonb`, with a GIN index, next to the raw `metadata`. Filters read `fields`
   only; a profile change rewrites `fields`, never `metadata`.
@@ -2165,7 +2153,7 @@ ones still answer (10.3). Searches, `get_chunk` and `outline` read through that 
 
 Ways to get documents in: write a whole document and let the server chunk and embed it
 (10.2), or post pre-chunked, pre-embedded batches from a GPU host (1.6). Both need `write`
-on the collection (`admin` for creating indexes and re-embedding). Both are API calls; no
+on the collection (`admin` for rebuilding the index). Both are API calls; no
 client holds database credentials.
 
 ### 10.2 Writing a document
@@ -2190,7 +2178,7 @@ client holds database credentials.
   derives metadata, profile fields and aliases (7), and stores the document in one
   transaction together with the `after_store` hooks (8.3), the change-feed row and the
   audit row.
-- If `version` and `metadata_hash` equal the stored ones and every index already holds
+- If `version` and `metadata_hash` equal the stored ones and the index already holds
   that version, the call changes nothing and returns `"changed": false`.
 - If only `metadata_hash` differs (a citation count, a licence, a journal reference), the
   server updates the stored metadata, filter values and aliases, writes the change-feed
@@ -2199,14 +2187,13 @@ client holds database credentials.
 - `if_version` makes the write conditional. A different current `version` returns 409
   with the current `version` in the body, so nobody overwrites a document they did not
   read. Omitted, the write is unconditional, as bulk ingest is.
-- `fill: "server"` chunks the document for every index of the collection, whatever its
-  status, and builds its lexical data, in the same transaction as the write. When the
-  call returns, the document is `lexical` in every index (`ready` in a lexical-only
-  one), and the embedding queue (10.3) embeds the chunks for indexes whose model the
-  server can call. For the others the document stays `lexical` until a worker posts the
-  vectors (10.4). `fill: "none"` stores the document only, `pending` in every index; a
-  worker then posts chunks (10.4). The response returns `version`, `changed`, any
-  warnings, and per index the state (10.3).
+- `fill: "server"` chunks the document and builds its lexical data, in the same
+  transaction as the write. When the call returns, the document is `lexical` (`ready` in
+  a lexical-only index), and the embedding queue (10.3) embeds the chunks when the server
+  can call the index's model. Otherwise the document stays `lexical` until a worker posts
+  the vectors (10.4). `fill: "none"` stores the document only, `pending`; a worker then
+  posts chunks (10.4). The response returns `version`, `changed`, any warnings, and the
+  `state` (10.3).
 - Alias conflicts and profile errors (a declared field of the wrong type) reject the
   whole write with 422 and a list of problems. Undeclared metadata is kept.
 - A document over `ingest.max_chars` (default 20 million characters) is rejected with 413.
@@ -2250,11 +2237,11 @@ ids, for pruning (10.5).
 
 ### 10.3 Index states and visibility
 
-Per document and index, `state` is one of:
+Per document, `state` is one of:
 
 | State | Meaning |
 |---|---|
-| `pending` | the version is stored; its chunks are not all there yet |
+| `pending` | the version is stored; its chunks or their lexical data are not all there yet |
 | `lexical` | chunks and lexical data exist, vectors are still arriving |
 | `ready` | chunks, lexical data and all vectors exist (a lexical-only index skips `lexical`) |
 | `failed` | the server's work failed after retries; `error` says why |
@@ -2269,9 +2256,9 @@ Per document and index, `state` is one of:
 **The embedding queue.** The service keeps no local state and may run as several
 replicas, so its background work is a queue in the database: the rows of
 `document_index_state` with `queued` true. A row is queued when the server has work to
-do for the current version: chunking it (an index filled with `fill: "server"`, 3.5),
-embedding its chunks (a write with `fill: "server"`, or a chunk batch without vectors),
-or both. The server "can call" an index's model when the configuration has an embedding
+do for the current version: chunking it or rebuilding the lexical data of its chunks
+(after a rebuild, 3.5), embedding its chunks (a write or a rebuild with `fill: "server"`,
+or a chunk batch without vectors), or several of these. The server "can call" an index's model when the configuration has an embedding
 model of that name with an `endpoint` and the fingerprint stored in the index
 (14.3). Chunking needs no model, so a row is always queued for it; a row is queued for
 embedding only when the server can call the model, and otherwise leaves the queue once
@@ -2282,19 +2269,19 @@ it is `lexical`, to wait for a worker's vectors.
   ORDER BY updated_at FOR UPDATE SKIP LOCKED LIMIT 1`, sets `lease_until` to now plus
   `ingest.lease_s` (default 600) and commits, so a crashed replica's claims run out and
   another replica takes them over.
-- With the claim it chunks the current version if its chunks are missing (to
-  `lexical`), embeds the chunks without a vector in batches of the model's `batch_size`,
+- With the claim it chunks the current version if its chunks are missing, builds lexical
+  data where a rebuild removed it (to `lexical`), embeds the chunks without a vector in batches of the model's `batch_size`,
   taking vectors from the cache where it can, and finishes with `ready`, the switch of
   9.3 and `queued` false. Each step commits on its own, so a taken-over claim resumes
-  where the last one stopped. A row whose current version changed since the claim is
-  left to the next claim.
+  where the last one stopped. A row whose current version, or whose index
+  settings, changed since the claim is left to the next claim.
 - A failure (a model error, a timeout, a rate limit) increments `attempts` and sets
   `lease_until` to a retry delay that doubles from `ingest.retry_base_s` (default 30).
   After `ingest.max_attempts` (default 5) the row becomes `failed` with the last
   `error`, and `queued` false. Model output the server cannot use, such as a vector of
   the wrong dimension, fails at once.
 - The queue holds no other work and runs no schedule of its own.
-- Replacing a document replaces all of its chunks in every index, because chunk ids and
+- Replacing a document replaces all of its chunks, because chunk ids and
   boundaries follow from the text. After the switch the old chunks and vectors are
   deleted; only `chunk_history` rows remain. A single document can therefore be replaced
   at any time without touching the rest of the collection.
@@ -2304,21 +2291,20 @@ it is `lexical`, to wait for a worker's vectors.
   skips the model call. Most revisions of a paper change few chunks, but shifted chunk
   boundaries limit the saving; measure it before relying on it.
 - `failed` documents are retried by re-posting the document with `fill: "server"`, which
-  clears the failure (`attempts`, `error`) in every index even when nothing changed, or
-  for a whole index by
-  `POST /collections/{c}/indexes/{index}:retry` (`write`), which queues every `failed`
+  clears the failure (`attempts`, `error`) even when nothing changed, or for the whole
+  collection by `POST /collections/{c}/index:retry` (`write`), which queues every `failed`
   row again with `attempts` reset. There is no automatic sweep: an endpoint that stays
-  down would otherwise be called forever. `GET /collections/{c}/indexes/{index}` reports
+  down would otherwise be called forever. `GET /collections/{c}/index` reports
   counts per state, the queue length, and the number of chunks the endpoint truncated
   (12.8).
 
 ### 10.4 Chunk batches from a worker
 
 As in 1.6: a worker that holds the document text chunks it with the shared chunker and
-posts to `POST /collections/{c}/indexes/{index}/chunks` the document id, `version`,
+posts to `POST /collections/{c}/index/chunks` the document id, `version`,
 chunker version, embedding fingerprint and the chunks, with or without vectors. The
 document must exist with that `version`, or the batch is rejected (409). It needs `write`
-on the collection, whatever the index's status (3.5). Body:
+on the collection. Body:
 
 ```
 {
@@ -2360,25 +2346,25 @@ Rules:
   rejected (422), because nothing would ever complete them.
 
 **The worker command (decided 2026-12-05, when building the GPU worker).** `pg-retrieve
-fill <collection> <index>` is the embedding worker of 1.6: an API client that fills one
-index with vectors made by a model server next to it, usually vLLM on a GPU host (14.3).
+fill <collection>` is the embedding worker of 1.6: an API client that fills a
+collection's index with vectors made by a model server next to it, usually vLLM on a GPU host (14.3).
 
 - **Text from the service.** The worker reads each document's stored text with
   `GET /collections/{c}/documents/{doc_id}`, not from files. One command thus serves a
   bulk load (run `pg-retrieve ingest` or a deployment package's chain first, which
-  stores the documents and indexes them lexically) and a re-embedding (a new index with
-  `fill: "none"` over documents already stored), and it chunks exactly the text, title
+  stores the documents and indexes them lexically) and a re-embedding (a rebuild with
+  `fill: "none"`, 3.5, over documents already stored), and it chunks exactly the text, title
   and `version` the server holds. The cost is one read per document, about 230 MB for
   DELPHI.
-- **What to fill.** `GET /collections/{c}/indexes/{index}/documents?state=pending,lexical`
-  (`read`) lists the documents of the index in a given state, in `doc_id` order and
+- **What to fill.** `GET /collections/{c}/index/documents?state=pending,lexical`
+  (`read`) lists the documents in a given state, in `doc_id` order and
   paged like the document list (10.2), each with `doc_id`, the current `version`,
   `state`, `queued` and `n_chunks`. The worker fills every `pending` and `lexical`
-  document of the index. `failed` ones are left to `:retry` (10.3); a row the server
+  document. `failed` ones are left to `:retry` (10.3); a row the server
   is working on (`queued`) is filled too, which is harmless because posted vectors and
   the queue's vectors go to chunks without one and a stored vector is kept (10.4).
-- **The model entry from the index.** `GET /collections/{c}/indexes/{index}` returns
-  under `embedding.entry` the model entry the index stored (3.5), without `backend` and
+- **The model entry from the index.** `GET /collections/{c}/index` returns
+  under `embedding.entry` the model entry the index stored (3.3), without `backend` and
   `endpoint`, which are the service's own. The worker takes the prefixes,
   `normalise`, `dimension` and `batch_size` from it, recomputes the fingerprint and
   stops if it differs from the index's. It has no model configuration of its own: only
@@ -2414,9 +2400,9 @@ index with vectors made by a model server next to it, usually vLLM on a GPU host
   (present in the collection, absent from the manifest). It deletes nothing. The client
   uploads the first list, and prunes the second only when it chooses to, with
   `documents:delete`. A `dry_run` of a prune is the `diff` call itself.
-- Idempotence: a document whose `version`, `metadata_hash` and index states already match
-  is skipped. A client may therefore run the whole chain again at any time. "Index states
-  match" means that no index of the collection holds the document as `failed`: a failed
+- Idempotence: a document whose `version`, `metadata_hash` and index state already match
+  is skipped. A client may therefore run the whole chain again at any time. "Index state
+  matches" means that the document is not `failed`: a failed
   document is listed in `to_upload` even when its hashes match, so the next run retries
   it (10.3). A document that is `pending` or `lexical` while it waits for a worker's
   vectors is not listed, since sending it again would not help (decided 2026-12-05).
@@ -2557,12 +2543,12 @@ owns the text of a document, and metadata comes from the same job or through it.
 
 ### 10.9 Decisions taken
 
-- A document is stored once per collection; chunks, vectors and lexical data belong to
-  indexes (decided 2026-11-28).
+- A document is stored once; chunks, vectors and lexical data belong to the index
+  (decided 2026-11-28).
 - `version` is the SHA-256 of the stored text, so clients can compute it; `metadata_hash`
   is separate (decided 2026-11-28).
 - Chunk ids are computed by the server (decided 2026-11-28).
-- A new version replaces the old one in an index only when complete (decided 2026-11-28).
+- A new version replaces the old one in the index only when complete (decided 2026-11-28).
 - Deletions are explicit and guarded; a manifest diff never deletes by itself (decided
   2026-11-28, resolving 8.8 item 10).
 - Whole-document write with a version check is part of the core API (resolving 8.8 item 1).
@@ -2592,7 +2578,26 @@ owns the text of a document, and metadata comes from the same job or through it.
 - Errors are `{"error": "<code>", "message": "...", "detail": {...}}`.
 - Lists are paged with `limit` and an opaque `cursor`; the response has `next`.
 - The same names and meanings as the MCP tools (4.4), so one description serves both.
-- The OpenAPI document is served at `/openapi.json` and is the reference for payloads.
+- The OpenAPI document is served at `/v1/openapi.json` and is the reference for payloads.
+- **Version in the path (decided 2026-12-23).** The HTTP API is served under `/v1`:
+  `/v1/search`, `/v1/collections/...`. This specification writes endpoints without it.
+  - It is the major version of the API, not of the software. It changes only when existing
+    clients would break. New endpoints, optional request fields and response fields do
+    not change it, so clients ignore response fields they do not know.
+  - A `/v2` would be served beside `/v1` for a time, so that clients can move.
+  - Until release 1.0, `v1` may still change in breaking ways, named in the changelog.
+  - Not under `/v1`: the MCP endpoint, whose protocol negotiates its own version (4.2);
+    `/health` and `/ready`.
+- **Prefix of the deployment.** `server.path_prefix` (default empty) is put before `/v1`,
+  so that several services can share one host name: with `/api`, search is
+  `/api/v1/search`. The service serves the prefixed paths itself, so a router forwards
+  them unchanged, and links and the OpenAPI document are right.
+  `mcp.path` is a full path of its own and does not take the prefix. `/health` and
+  `/ready` do not take it either: the platform probes the container directly.
+- **Client setting.** `PG_RETRIEVE_URL` is the service's address with the prefix and
+  without the version (`https://search.example.org`, `https://example.org/api`); the
+  client adds `/v1`. `pg-retrieve mcp` takes the host from it and `--path` as the full
+  path of the MCP endpoint.
 
 ### 11.2 Endpoints
 
@@ -2603,21 +2608,21 @@ owns the text of a document, and metadata comes from the same job or through it.
 | Grants | `GET/POST/DELETE /collections/{c}/grants` (1.7) | admin |
 | | `GET/POST/DELETE /grants` (all grants, prefix patterns) | service admin |
 | Profiles, lexicons | `/profiles`, `/lexicons`, `/collections/{c}/profiles`, `/collections/{c}/lexicons` (2.6, 7.2) | read / admin |
-| Indexes | `GET/POST /collections/{c}/indexes`, `GET/DELETE .../{index}`, `PUT .../{index}/status`, `PUT /collections/{c}/default-index` (3.5) | read / admin |
+| Index | `GET /collections/{c}/index` (3.3), `POST /collections/{c}/index:rebuild` (3.5) | read / admin |
+| | `POST /collections/{c}/index:refresh-stats` (6.5) | write |
 | Documents | `GET /collections/{c}/documents` (list, `fields=`, filters, cursor) | read |
-| | `GET /collections/{c}/documents/{doc_id}` (`lines`, `section`, `pages`, `index`) | read |
+| | `GET /collections/{c}/documents/{doc_id}` (`lines`, `section`, `pages`) | read |
 | | `GET /collections/{c}/documents/{doc_id}/outline` | read |
 | | `PUT`, `DELETE /collections/{c}/documents/{doc_id}` (10.2) | write |
 | | `POST /collections/{c}/documents:delete`, `POST /collections/{c}/diff` (10.5) | write |
-| Chunks | `POST /collections/{c}/indexes/{index}/chunks` (10.4), `POST /collections/{c}/indexes/{index}:retry` (10.3) | write |
-| | `GET /collections/{c}/indexes/{index}/documents?state=` (10.4) | read |
-| | `POST /collections/{c}/indexes/{index}:embed` (14.3, compatibility check) | write |
+| Chunks | `POST /collections/{c}/index/chunks` (10.4), `POST /collections/{c}/index:retry` (10.3) | write |
+| | `GET /collections/{c}/index/documents?state=` (10.4) | read |
+| | `POST /collections/{c}/index:embed` (14.3, compatibility check) | write |
 | | `POST /documents:list` (the body of the MCP `list_documents`, 4.9) | read |
-| | `GET /chunks/{chunk_id}?index=` (11.4) | read |
+| | `GET /chunks/{chunk_id}` (11.4) | read |
 | Search | `POST /search` (11.3) | read |
 | Packages | `POST /resolve`, `POST /visible`, `GET /changes` (11.5) | read |
 | Service | `GET /info`, `GET /health`, `GET /ready` | `/info` any; probes none |
-| UI | `GET /ui/me` (1.7) | any |
 
 Documents are addressed by `doc_id` or alias (`scheme:value`) wherever 7.4 says so; a
 `doc_id` that is also a valid alias form is read as an id first. Alias values may contain
@@ -2628,7 +2633,7 @@ unambiguous because `documents` is a reserved segment (1.7).
 ### 11.3 Search
 
 `POST /search`, body as the MCP `search` tool (4.4): `query`, `lex`, `vec`, `hyde`,
-`collections`, `filters`, `index`, `mode`, `rerank`, `limit`, plus two parameters that
+`collections`, `filters`, `mode`, `rerank`, `limit`, plus two parameters that
 resolve 8.8 item 8:
 
 | Parameter | Meaning |
@@ -2638,7 +2643,7 @@ resolve 8.8 item 8:
 
 Each hit carries the fields of 4.6 and 4.4, the score components of 13.9 (`lex` with
 its ranker, `vector`, `rrf`, `rerank`, `final`) and the requested `fields`; with restricted
-text enabled also `rights` and `text_limited` (1.13). The response states the index used, whether
+text enabled also `rights` and `text_limited` (1.13). The response states the index settings used, whether
 expansion and reranking ran, which legs ran, and the time each stage took. The same two
 parameters are added to the MCP `search` and `get_chunk` tools. A request may switch each
 stage (`mode`, `expand`, `expand_hits`, `rerank`, `lex_ranker`, 13.1) and tune fusion
@@ -2647,8 +2652,8 @@ evaluation uses (CLAUDE.md). The pipeline behind it is section 13.
 
 ### 11.4 Chunks and stale ids
 
-`GET /chunks/{chunk_id}` returns text, provenance, neighbours and the requested `fields`,
-for the named or default index. An id that no longer exists but is in `chunk_history`
+`GET /chunks/{chunk_id}` returns text, provenance, neighbours and the requested `fields`.
+An id that no longer exists but is in `chunk_history`
 returns 410 `superseded` with the document id, the version it came from, the current
 `version`, and the lines it covered; the caller can then read those lines of the current
 document. An id that was never known is 404.
@@ -2670,7 +2675,7 @@ items 2 and 3).
 
 Returns the service version, a hash of the effective configuration (14.6), the enabled packages
 with versions, the models in use per stage (backend, model name, fingerprint, dimension),
-the lexical backend, the default index per readable collection, and the profile and
+the lexical backend, the index settings per readable collection (3.3), and the profile and
 lexicon versions. It lets an evaluation run record exactly what it measured (CLAUDE.md).
 
 ### 11.7 Decisions taken
@@ -2682,12 +2687,16 @@ lexicon versions. It lets an evaluation run record exactly what it measured (CLA
 - A stale chunk id is answered with 410 and the data to recover, not 404 (resolving 8.8
   item 9).
 - `fields` and `text` on search resolve 8.8 item 8.
+- `/v1` belongs to the service and is the same everywhere; the prefix before it belongs
+  to the deployment (decided 2026-12-23, 11.1). Both come with the index change of
+  section 3, so clients adapt once. The unversioned paths of v0.3.0 are dropped, not
+  kept as aliases.
 
 ## 12. Chunker
 
 ### 12.1 Purpose and scope
 
-The chunker cuts a stored document (9.2) into the chunks of one index. It decides what
+The chunker cuts a stored document (9.2) into the chunks of its index. It decides what
 the lexical and vector legs see and what a citation can point to, so its output must be
 stable: the same text and options give the same chunks on the server and on a worker
 (10.4). This section specifies the built-in `markdown` chunker. Written 2026-11-28;
@@ -2709,8 +2718,8 @@ Requirements it meets, from CLAUDE.md and sections 3 to 5:
 - the figure, table and equation treatment of 5.2;
 - the heading tree of the outline (4.4) comes from the same structure pass, so sections
   and chunks agree;
-- pluggable, so grouping strategies and other chunkers can be compared as indexes over
-  the same documents (3, CLAUDE.md "Chunking").
+- pluggable, so grouping strategies and other chunkers can be compared over
+  the same documents (3.7, CLAUDE.md "Chunking").
 
 ### 12.2 Interface
 
@@ -2744,7 +2753,7 @@ class Chunk:
 - An index records `chunker`, `chunker_version` and the options (3.2), the strategy
   among them. Its `chunker_version` is `<name>/<version>/<first 8 hex of SHA-256 of the
   canonical JSON of the options>`, so changing the strategy or any option is a new
-  chunker version and therefore a new index, like a lexicon change (2).
+  chunker version and therefore needs a rebuild (3.5).
 - Plugins register whole chunkers under the entry point `pg_retrieve.chunkers`, and
   grouping strategies for the `markdown` chunker under `pg_retrieve.chunk_strategies`.
   The chunker library is part of the client package, so a worker chunks with exactly the
@@ -2964,7 +2973,7 @@ What each leg adds:
   option `context_header` (default on), so an evaluation can compare it. When the prefix
   holds the `{title}` placeholder (14.3), the title is filled in there and the context
   line is the heading path alone, left out for a chunk without headings.
-- **Model limit.** When an index is created, the server checks that `max_chars` plus the
+- **Model limit.** When an index is created or rebuilt, the server checks that `max_chars` plus the
   length of the model's `document_prefix` (without a `{title}` placeholder), divided by `index.chars_per_token_min`
   (default 1.8, the 1st percentile measured in 12.11), plus 32 tokens for the context
   line when `context_header` is on or the prefix holds `{title}`, fits the embedding model's `max_input_tokens`, and
@@ -3100,7 +3109,7 @@ Italian and Spanish.
 - **`section` and headings without body (2026-11-30).** A section that holds only its
   heading (a title directly followed by `## Abstract`) is joined to the next section, so
   `section` never emits a chunk that is only a heading.
-- **Option checks (2026-11-30).** Every option is checked when an index is created, with
+- **Option checks (2026-11-30).** Every option is checked when an index is created or rebuilt, with
   `ChunkerError` (a 4xx) on failure: sizes, `pack_level` (1 to 6) and `table_inline_max`
   (≥ 0) are integers and never booleans; `overlap` is in [0, 0.5), `window` in (0, 1],
   `decay`, `table_max_empty` and `table_max_garbled` in [0, 1]; `scores` is a mapping of
@@ -3134,7 +3143,7 @@ How a `search` request (4.4, 11.3) becomes a ranked list of chunks. Written 2026
 everything here is proposed until the open points (13.11) are settled. The stages, each
 switchable per request so the evaluation can compare them (CLAUDE.md):
 
-1. **Scope** (13.2): the readable collections, their indexes, the filters.
+1. **Scope** (13.2): the readable collections, each with its index, and the filters.
 2. **Query plan** (13.3): the original query plus expanded or agent-supplied `lex` and
    `vec` queries.
 3. **Legs** (13.4, 13.5): one ranked list per query, leg and index.
@@ -3159,10 +3168,8 @@ switchable per request so the evaluation can compare them (CLAUDE.md):
 - **Collections.** The request's `collections` (names or prefixes) intersected with the
   readable ones (1.5); none given means all readable. A named collection that is not
   readable behaves as nonexistent.
-- **Indexes.** Each collection answers with its default index, or with the index named in
-  the request, which every named collection must have in status `ready` (3.3).
 - **Current versions only.** Every leg reads chunks through `document_index_state`, so
-  only the version currently served in that index is searched (9.3), never the chunks of
+  only the version currently served is searched (9.3), never the chunks of
   a version still being built or already replaced.
 - **Filters.** The metadata filters (7.3) and `alias` filters (7.5) become one predicate
   on `documents`, applied inside each leg's statement before ranking, never after.
@@ -3424,8 +3431,8 @@ Optional, with the backend from configuration (CLAUDE.md "No dedicated reranker"
 - **Fields of a hit.** Those of 4.4 and 4.6, the requested `fields` (11.3), and the score
   components: `lex` (with `lex_ranker`), `vector`, `rrf`, `rerank`, `final`, `protected`
   when set (13.6), and with `explain` the rank in each list.
-- **Response.** Besides the hits: for each collection the index used with its
-  fingerprint; the queries that ran per leg, expanded ones included, so the evaluation
+- **Response.** Besides the hits: for each collection the settings of its index, with the
+  fingerprint (3.3); the queries that ran per leg, expanded ones included, so the evaluation
   sees what was searched; the status of expansion, hit expansion and rerank (`off`,
   `ok`, `partial`, `failed`); whether a vector list was cut short (13.5); the time each
   stage took; the time of the lexical statistics used by `bm25` (6.5); and the
@@ -3559,7 +3566,7 @@ models:
   server are meant to be interchangeable, which the compatibility check verifies (CLAUDE.md "Embedding
   compatibility"). An index stores the fingerprint and the full model entry (3.2); a
   configuration whose entry for that name has a different fingerprint leaves the index
-  unusable for the vector leg until it is changed back or a new index is built.
+  unusable for the vector leg until it is changed back or the index is rebuilt (3.5).
 - **Prefixes** are configuration per model, never code (CLAUDE.md "Task prompts"). The
   values above are examples for EmbeddingGemma, not defaults.
 - **Title placeholder (decided 2026-12-06).** `document_prefix` may contain `{title}`,
@@ -3571,7 +3578,7 @@ models:
   part of the fingerprint. `query_prefix` takes no placeholder; a configuration with
   `{title}` in it is rejected. With the placeholder the context line of 12.8 carries
   only the heading path. Whether the title in the prompt beats the context line is for
-  the evaluation: an index with a fixed prefix is the comparison.
+  the evaluation: a copy rebuilt with a fixed prefix is the comparison (3.7).
 - **Dimension check.** At start-up the service embeds one short text per `openai`
   embedding model in use and compares the length with `dimension`. A mismatch makes the
   indexes using that model unavailable for the vector leg and is reported by `/ready`
@@ -3623,7 +3630,7 @@ Rules:
 - For a CPU-only machine (a laptop, CI, a small evaluation), llama.cpp's
   `llama-server` offers the same OpenAI routes for GGUF models and is used the same way:
   it is a configuration choice, not code. Its quantised vectors are unlikely to match
-  the gateway's, so it suits an index of its own.
+  the gateway's, so it suits a collection of its own.
 
 **Compatibility check (decided 2026-12-06).** Vectors of one model entry made by two
 servers, such as the gateway and a vLLM next to a worker, may only meet in one index
@@ -3631,7 +3638,7 @@ when they agree. The fingerprint cannot tell: it covers the entry, not how a ser
 serves it. The check embeds the same inputs through both servers and compares the
 vectors.
 
-- **Service side.** `POST /collections/{c}/indexes/{index}:embed` (`write`, as filling
+- **Service side.** `POST /collections/{c}/index:embed` (`write`, as filling
   needs) takes `{"inputs": ["...", ...]}` and returns `{"model", "fingerprint",
   "vectors"}`: the inputs embedded through the service's endpoint for the index's
   model, exactly as given (the caller has added the prefixes, as for every embedder),
@@ -3644,7 +3651,7 @@ vectors.
   already in them. A server that adds a prefix of its own, or that truncates, pools or
   normalises differently, therefore fails the check; this is how the open question of
   `docs/cern-infrastructure.md`, whether the gateway adds task prefixes, is answered.
-- **The command.** `pg-retrieve embed-check <collection> <index> [--embed-url URL]
+- **The command.** `pg-retrieve embed-check <collection> [--embed-url URL]
   [--embed-model NAME] [--samples N] [--min-cosine X] [--json]`, with the same URL,
   token and key settings as `fill` (10.4). It takes the model entry from the index as
   `fill` does, picks `--samples` documents (default 16) spread evenly over the index's
@@ -3679,7 +3686,8 @@ milliseconds unless the name says otherwise.
 server:
   host: 0.0.0.0
   port: 8080
-  public_url: http://localhost:8080   # used in links and OIDC redirects
+  public_url: http://localhost:8080   # scheme and host; used in links
+  path_prefix: ""                     # e.g. /api, before /v1 (11.1)
   cors_origins: []
   log_level: info
   log_format: json                    # or text
@@ -3695,7 +3703,7 @@ auth:                                 # sections 1.3, 1.4, 1.10
   providers: [token]                  # token, oidc, header; tried in order
   issuers: {}                         # name: {discovery, audiences, algorithms, leeway,
                                       #        timeout_ms, name_claim, email_claim,
-                                      #        username_claim, ui_client_id, ui_scopes,
+                                      #        username_claim,
                                       #        groups: [...]} (1.10, 1.12)
   groups: [static]                    # sources for every principal (1.4, 1.12)
   oidc_cache_size: 10000              # verified JWTs remembered until exp (1.12)
@@ -3716,7 +3724,7 @@ access:
   lookup_stale_max: 86400             # seconds
 
 index:
-  defaults:                           # for the default index of a new collection (3.3)
+  defaults:                           # for the index of a new collection (3.3)
     chunker: markdown
     chunker_options: {}               # section 12.4; empty means the chunker's defaults
     embedding: null                   # a name from models.embedding; null: lexical only
@@ -3724,7 +3732,7 @@ index:
     lexicon: null                     # e.g. physics@latest
     lexical_backend: auto             # auto, tsvector or pg_textsearch (6.2)
   vector_type: halfvec                # or vector (9.2)
-  chars_per_token_min: 1.8            # for the model-limit check at index creation (12.8)
+  chars_per_token_min: 1.8            # for the model-limit check (12.8)
 
 lexical:
   ranker: ts_rank_cd                  # or bm25 (6.2)
@@ -3788,7 +3796,7 @@ search:
     rerank_scores: 50000
 
 mcp:
-  path: /mcp
+  path: /mcp                          # full path, without server.path_prefix (11.1)
   max_chars: 12000
   allowed_hosts: []                   # Host values accepted on the endpoint; empty: no check
   allowed_origins: []                 # Origin values accepted; empty: no check
@@ -3930,10 +3938,10 @@ the model endpoint, and back.
 | Span | Where | Attributes beyond the HTTP ones |
 |---|---|---|
 | HTTP server span | every request | route, status, principal id (the numeric `principals.id`, never name or email), token label, the agent token's id when one is sent (1.13) |
-| `search` | 13 | collections, index names and fingerprints, mode, stage switches, `limit`, number of lex and vec queries and their lengths, hit count, config hash |
+| `search` | 13 | collections, index fingerprints, mode, stage switches, `limit`, number of lex and vec queries and their lengths, hit count, config hash |
 | `search.expand`, `search.lex`, `search.vec`, `search.fuse`, `search.expand_hits`, `search.rerank` | 13.3 to 13.8 | candidates in and out, cache hit, stage status (`ok`, `partial`, `failed`, `skipped`), whether a vector list was cut short |
 | `embeddings <model>`, `chat <model>` | model backends | GenAI attributes: `gen_ai.operation.name`, `gen_ai.request.model`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, batch size, retries, error type |
-| `document.put`, `document.delete`, `chunks.batch`, `embed.job` | 10 | collection, `doc_id`, version, chunk count, characters, index states before and after |
+| `document.put`, `document.delete`, `chunks.batch`, `embed.job` | 10 | collection, `doc_id`, version, chunk count, characters, state before and after |
 | `migrate` | 9.4 | versions applied |
 
 - Hits are recorded as ids on the `search` span: the final `chunk_id`s in rank order,
@@ -3953,7 +3961,7 @@ the model endpoint, and back.
   the response's `off` and `unavailable` are both `skipped` there, with
   `pg_retrieve.stage.reason` saying which.
 - Attribute names are `pg_retrieve.*` for the service's own (`pg_retrieve.collections`,
-  `pg_retrieve.indexes`, `pg_retrieve.fingerprints`, `pg_retrieve.search.*`,
+  `pg_retrieve.fingerprints`, `pg_retrieve.search.*`,
   `pg_retrieve.candidates.in` and `.out`, `pg_retrieve.cache_hits`) and the GenAI names
   for model calls. With `telemetry.capture_content`, the `search` span adds the query
   and the lex and vec queries that ran, and model spans add `gen_ai.input.messages` and
@@ -4125,7 +4133,7 @@ A script, `scripts/test-image.sh`, run by CI on the built image against the CI d
 - `pg-retrieve --help` runs, and the process is not root.
 - The service starts under an arbitrary UID in group 0 with a read-only root
   filesystem and `database.migrate: auto`; `/health` and then `/ready` answer 200
-  within a minute; `/ui/me` is served.
+  within a minute.
 - `SSL_CERT_FILE` names a file that exists.
 
 ### 16.7 Layering for deployment packages
