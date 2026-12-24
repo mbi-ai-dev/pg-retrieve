@@ -150,7 +150,7 @@ def test_outline(client: TestClient, corpus: str) -> None:
     r = get(client, corpus, f"/collections/{COLL}/documents/b-life/outline")
     assert r.status_code == 200, r.text
     o = r.json()
-    assert (o["index"], o["title"], o["origin"]) == ("default", "B lifetime study", "api")
+    assert (o["title"], o["origin"]) == ("B lifetime study", "api")
     assert o["summary"] == "Measures the b lifetime with vertex detector data."
     assert o["metadata"]["authors"] == {"first": [f"A{i}" for i in range(1, 11)], "count": 12}
     assert o["total_lines"] == len(LINES) - 1  # the final newline ends the last line
@@ -164,12 +164,10 @@ def test_outline(client: TestClient, corpus: str) -> None:
     assert results["pages"] == [2, 2]
     assert intro["children"][0]["title"] == "1.1 Motivation"
     every = [c for s in (pre, intro, intro["children"][0], results) for c in s["chunks"]]
-    assert every  # the chunks of the default index, each under the section it reads
+    assert every  # each chunk under the section it reads
     assert "doi:10.1000/abc/7" in o["aliases"]
     by_alias = get(client, corpus, f"/collections/{COLL}/documents/doi:10.1000/abc/7/outline")
     assert by_alias.json()["doc_id"] == "b-life"  # an alias with "/" in the path
-    r = get(client, corpus, f"/collections/{COLL}/documents/b-life/outline", index="nope")
-    assert (r.status_code, r.json()["detail"]["ready"]) == (422, ["default"])
 
 
 @pytest.mark.db
@@ -230,12 +228,7 @@ def test_chunks(client: TestClient, corpus: str, run_cli: Cli) -> None:
     r = get(client, corpus, f"/chunks/{ids[0]}", fields="year,source")
     assert r.status_code == 200, r.text
     c = r.json()
-    assert (c["collection"], c["doc_id"], c["index"], c["prev"]) == (
-        COLL,
-        "b-life",
-        "default",
-        None,
-    )
+    assert (c["collection"], c["doc_id"], c["prev"]) == (COLL, "b-life", None)
     assert c["fields"] == {"year": 1995, "source": None}
     assert c["text"].rstrip("\n") == "\n".join(LINES[c["lines"][0] - 1 : c["lines"][1]])
     if c["next"]:
@@ -284,8 +277,9 @@ def test_list_collections_detail(client: TestClient, corpus: str) -> None:
     r = get(client, corpus, "/collections", detail="true")
     colls = {c["name"]: c for c in r.json()["collections"]}
     notes = colls[COLL]
-    assert (notes["documents"], notes["default_index"], notes["role"]) == (2, "default", "admin")
-    assert notes["indexes"] == [{"name": "default", "status": "ready"}]
+    assert (notes["documents"], notes["role"]) == (2, "admin")
+    assert notes["index"]["chunker"] == "markdown"
+    assert notes["index"]["fingerprint"] is None
     assert notes["fields"]["kind"] == {"type": "keyword", "examples": ["note", "paper"]}
     assert notes["fields"]["year"] == {"type": "int", "range": [1995, 1997]}
     assert notes["fields"]["languages"]["examples"] == ["en"]

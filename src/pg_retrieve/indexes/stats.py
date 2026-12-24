@@ -26,7 +26,7 @@ LOCK_CLASS = 0x6C6578  # "lex": the first key of the advisory lock, the index id
 _SERVED = (
     "SELECT c.tsv, c.lex_len FROM chunks c JOIN document_index_state s"
     " ON s.document_id = c.document_id AND s.index_id = c.index_id"
-    " AND s.version = c.doc_version WHERE c.index_id = {}"
+    " AND s.version = c.doc_version WHERE c.index_id = {} AND c.tsv IS NOT NULL"
 )
 _BASIS = sql.SQL(
     "SELECT count(*) || ':' || coalesce(max(updated_at)::text, '-') FROM document_index_state"
@@ -78,6 +78,14 @@ async def refresh(conn: AsyncConnection[Any], index_id: int, timeout_s: int) -> 
         ).format(sql.Literal(index_id), id=sql.Literal(index_id), basis=sql.Literal(basis))
     )
     return True
+
+
+async def forget(conn: AsyncConnection[Any], index_id: int) -> None:
+    """Drop the statistics, when a rebuild removes the data they describe (3.5). The lock
+    waits for a refresh in progress, which would otherwise store them again."""
+    await conn.execute("SELECT pg_advisory_xact_lock(%s, %s)", (LOCK_CLASS, index_id))
+    await conn.execute("DELETE FROM lex_term_stats WHERE index_id = %s", (index_id,))
+    await conn.execute("DELETE FROM lex_index_stats WHERE index_id = %s", (index_id,))
 
 
 async def _basis(conn: AsyncConnection[Any], index_id: int) -> str:

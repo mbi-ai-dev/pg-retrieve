@@ -1,7 +1,7 @@
-"""Indexes of a collection: creation, listing, status, default and deletion (docs/spec.md 3).
+"""The index of a collection: its settings, creation and reporting (docs/spec.md 3).
 
-An index stores its settings resolved once, at creation (3.5): later configuration
-changes never alter it.
+An index stores its settings resolved, at creation or by a rebuild (3.3, `rebuild.py`):
+later configuration changes never alter it.
 """
 
 from __future__ import annotations
@@ -9,9 +9,9 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
-from psycopg import AsyncConnection, errors, sql
+from psycopg import AsyncConnection, sql
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
@@ -44,7 +44,6 @@ class IndexingError(Exception):
 class Index:
     id: int
     collection_id: int
-    name: str
     chunker: str
     chunker_version: str
     chunker_options: dict[str, Any]
@@ -56,9 +55,8 @@ class Index:
     lexicon_id: int | None
     lexicon: str | None  # name@version
     lexical_backend: str
-    status: str
     created_at: datetime
-    is_default: bool
+    revision: int  # counts rebuilds: work begun under another one is discarded (3.5)
 
     @property
     def fingerprint(self) -> str | None:
@@ -79,9 +77,6 @@ class Index:
 
     def out(self) -> dict[str, Any]:
         return {
-            "name": self.name,
-            "status": self.status,
-            "default": self.is_default,
             "chunker": self.chunker,
             "chunker_version": self.chunker_version,
             "chunker_options": self.chunker_options,
@@ -100,67 +95,88 @@ class Index:
             "created_at": self.created_at,
         }
 
+    def summary(self) -> dict[str, Any]:
+        """The settings without options and model entry, for `list_collections` (4.9)."""
+        return {
+            "chunker": self.chunker,
+            "embedding": self.embed_model,
+            "normaliser": self.normaliser,
+            "lexicon": self.lexicon,
+            "lexical_backend": self.lexical_backend,
+            **self.versions(),
+        }
+
+    def versions(self) -> dict[str, Any]:
+        """What an evaluation run records of the index that answered (3.3)."""
+        return {
+            "chunker_version": self.chunker_version,
+            "fingerprint": self.fingerprint,
+            "normaliser_version": self.normaliser_version,
+        }
+
 
 def vector_table(index_id: int) -> sql.Identifier:
     return sql.Identifier(f"chunk_vectors_{index_id}")
 
 
 _SELECT = (
-    "SELECT i.id, i.collection_id, i.name, i.chunker, i.chunker_version, i.chunker_options,"
+    "SELECT i.id, i.collection_id, i.chunker, i.chunker_version, i.chunker_options,"
     " i.embed_model, i.embed_fingerprint, i.embed_dim, i.normaliser, i.normaliser_version,"
-    " i.lexicon_id, l.name || '@' || l.version, i.lexical_backend, i.status, i.created_at,"
-    " c.default_index_id IS NOT DISTINCT FROM i.id"
-    " FROM indexes i JOIN collections c ON c.id = i.collection_id"
-    " LEFT JOIN lexicons l ON l.id = i.lexicon_id"
+    " i.lexicon_id, l.name || '@' || l.version, i.lexical_backend, i.created_at, i.revision"
+    " FROM indexes i LEFT JOIN lexicons l ON l.id = i.lexicon_id"
 )
 
 
 def _index(row: Any) -> Index:
     return Index(
-        int(row[0]),
-        int(row[1]),
-        row[2],
-        row[3],
-        row[4],
-        dict(row[5]),
-        row[6],
-        dict(row[7]) if row[7] is not None else None,
-        row[8],
-        row[9],
-        row[10],
-        row[11],
-        row[12],
-        row[13],
-        row[14],
-        row[15],
-        bool(row[16]),
+        id=int(row[0]),
+        collection_id=int(row[1]),
+        chunker=row[2],
+        chunker_version=row[3],
+        chunker_options=dict(row[4]),
+        embed_model=row[5],
+        embed=dict(row[6]) if row[6] is not None else None,
+        embed_dim=row[7],
+        normaliser=row[8],
+        normaliser_version=row[9],
+        lexicon_id=row[10],
+        lexicon=row[11],
+        lexical_backend=row[12],
+        created_at=row[13],
+        revision=int(row[14]),
     )
 
 
-async def listing(conn: AsyncConnection[Any], collection_id: int) -> list[Index]:
-    cur = await conn.execute(
-        _SELECT + " WHERE i.collection_id = %s ORDER BY i.name", (collection_id,)
-    )
-    return [_index(r) for r in await cur.fetchall()]
+Lock = Literal["share", "rebuild"]
+"""`share` keeps the settings as read until the transaction ends; `rebuild` also waits
+for every holder of `share`. Taken after the document's lock, before its state's."""
+_LOCKS: dict[Lock | None, str] = {
+    None: "",
+    "share": " FOR SHARE OF i",
+    "rebuild": " FOR NO KEY UPDATE OF i",
+}
 
 
-async def get(conn: AsyncConnection[Any], collection_id: int, name: str) -> Index:
+async def get(conn: AsyncConnection[Any], collection_id: int, lock: Lock | None = None) -> Index:
+    """The index of a collection."""
     cur = await conn.execute(
-        _SELECT + " WHERE i.collection_id = %s AND i.name = %s", (collection_id, name)
+        _SELECT + " WHERE i.collection_id = %s" + _LOCKS[lock], (collection_id,)
     )
     row = await cur.fetchone()
-    if row is None:
-        raise IndexingError(404, "not_found", "index not found")
+    if row is None:  # created with the collection: only while that is being deleted
+        raise IndexingError(404, "not_found", "the collection has no index")
     return _index(row)
 
 
-async def by_id(conn: AsyncConnection[Any], index_id: int) -> Index | None:
-    cur = await conn.execute(_SELECT + " WHERE i.id = %s", (index_id,))
+async def by_id(
+    conn: AsyncConnection[Any], index_id: int, lock: Lock | None = None
+) -> Index | None:
+    cur = await conn.execute(_SELECT + " WHERE i.id = %s" + _LOCKS[lock], (index_id,))
     row = await cur.fetchone()
     return _index(row) if row else None
 
 
-# creation (3.5) -----------------------------------------------------------------------
+# creation (3.3) -----------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -178,19 +194,16 @@ class Resolved:
 
 
 async def resolve(
-    conn: AsyncConnection[Any], config: Config, collection_id: int, given: dict[str, Any]
+    conn: AsyncConnection[Any],
+    config: Config,
+    collection_id: int,
+    s: dict[str, Any],
+    lexicon_id: int | None = None,
 ) -> Resolved:
-    """The settings of a new index: the request over `index.defaults`, checked (3.5)."""
-    d = config.index.defaults
-    s: dict[str, Any] = {
-        "chunker": d.chunker,
-        "chunker_options": d.chunker_options,
-        "embedding": d.embedding,
-        "normaliser": d.normaliser,
-        "lexicon": d.lexicon,
-        "lexical_backend": d.lexical_backend,
-        **given,
-    }
+    """The settings `s` (every name of `FIELDS`) checked and resolved (3.3).
+
+    `lexicon_id` is an exact version to keep, used instead of `s["lexicon"]`.
+    """
     problems: list[str] = []
     options: dict[str, Any] = {}
     version = ""
@@ -224,11 +237,13 @@ async def resolve(
                     f" about {need} tokens, over the model's {model.max_input_tokens}"
                 )
 
-    lexicon_id: int | None = None
     normaliser_version = ""
     lexicon_body: dict[str, Any] | None = None
     lexicon_ok = True
-    if s["lexicon"] is not None:
+    if lexicon_id is not None:
+        kept = await registry.by_id(conn, "lexicons", lexicon_id)
+        lexicon_body = kept.body if kept else None
+    elif s["lexicon"] is not None:
         try:
             entry_l = await registry.resolve(conn, "lexicons", collection_id, s["lexicon"])
             lexicon_id, lexicon_body = entry_l.id, entry_l.body
@@ -274,61 +289,41 @@ def _input_tokens(config: Config, options: dict[str, Any], prefix: str) -> int |
     return math.ceil((max_chars + len(prefix.replace(TITLE, ""))) / ratio) + context
 
 
-async def create(
-    conn: AsyncConnection[Any],
-    config: Config,
-    collection_id: int,
-    name: str,
-    given: dict[str, Any],
-    *,
-    status: str = "building",
-    fill: str = "server",
-) -> Index:
-    """Create the index, its vector table, and a state row per document (3.5, 9.2)."""
-    r = await resolve(conn, config, collection_id, given)
-    try:
-        async with conn.transaction():
-            cur = await conn.execute(
-                "INSERT INTO indexes (collection_id, name, chunker, chunker_version,"
-                " chunker_options, embed_model, embed_fingerprint, embed_dim, normaliser,"
-                " normaliser_version, lexicon_id, lexical_backend, status)"
-                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
-                (
-                    collection_id,
-                    name,
-                    r.chunker,
-                    r.chunker_version,
-                    Jsonb(r.chunker_options),
-                    r.embed_model,
-                    Jsonb(r.embed) if r.embed is not None else None,
-                    r.embed_dim,
-                    r.normaliser,
-                    r.normaliser_version,
-                    r.lexicon_id,
-                    r.lexical_backend,
-                    status,
-                ),
-            )
-    except errors.UniqueViolation as exc:
-        raise IndexingError(409, "exists", f"index {name} exists") from exc
-    except errors.CheckViolation as exc:
-        raise IndexingError(422, "invalid_index", f"invalid index name {name!r}") from exc
+async def create(conn: AsyncConnection[Any], config: Config, collection_id: int) -> Index:
+    """The index of a new collection, from `index.defaults`, with its vector table."""
+    d = config.index.defaults
+    r = await resolve(conn, config, collection_id, {f: getattr(d, f) for f in FIELDS})
+    cur = await conn.execute(
+        "INSERT INTO indexes (collection_id, chunker, chunker_version, chunker_options,"
+        " embed_model, embed_fingerprint, embed_dim, normaliser, normaliser_version,"
+        " lexicon_id, lexical_backend)"
+        " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
+        (collection_id, *columns(r)),
+    )
     row = await cur.fetchone()
     assert row is not None
-    index_id = int(row[0])
     if r.embed_dim is not None:
-        await _create_vector_table(conn, index_id, r.embed_dim, config.index.vector_type)
-    await conn.execute(
-        "INSERT INTO document_index_state (document_id, index_id, state, queued)"
-        " SELECT id, %s, 'pending', %s FROM documents WHERE collection_id = %s",
-        (index_id, fill == "server", collection_id),
+        await create_vector_table(conn, int(row[0]), r.embed_dim, config.index.vector_type)
+    return await get(conn, collection_id)
+
+
+def columns(r: Resolved) -> tuple[Any, ...]:
+    """The values of the settings' columns, in the order of `create` and the rebuild."""
+    return (
+        r.chunker,
+        r.chunker_version,
+        Jsonb(r.chunker_options),
+        r.embed_model,
+        Jsonb(r.embed) if r.embed is not None else None,
+        r.embed_dim,
+        r.normaliser,
+        r.normaliser_version,
+        r.lexicon_id,
+        r.lexical_backend,
     )
-    created = await by_id(conn, index_id)
-    assert created is not None
-    return created
 
 
-async def _create_vector_table(
+async def create_vector_table(
     conn: AsyncConnection[Any], index_id: int, dim: int, vtype: str
 ) -> None:
     table = vector_table(index_id)
@@ -346,73 +341,18 @@ async def _create_vector_table(
     )
 
 
-async def create_default(conn: AsyncConnection[Any], config: Config, collection_id: int) -> Index:
-    """The `default` index of a new collection, `ready` from the start (3.3)."""
-    index = await create(conn, config, collection_id, "default", {}, status="ready")
-    await conn.execute(
-        "UPDATE collections SET default_index_id = %s WHERE id = %s", (index.id, collection_id)
-    )
-    return await get(conn, collection_id, "default")
+async def drop_vector_table(conn: AsyncConnection[Any], index_id: int) -> None:
+    await conn.execute(sql.SQL("DROP TABLE IF EXISTS {}").format(vector_table(index_id)))
 
 
-# status, default and deletion -----------------------------------------------------------
-
-_TRANSITIONS = {("building", "ready"), ("ready", "retired"), ("retired", "ready")}
-
-
-async def set_status(
-    conn: AsyncConnection[Any], collection_id: int, name: str, status: str
-) -> Index:
-    index = await get(conn, collection_id, name)
-    if index.status == status:
-        return index
-    if (index.status, status) not in _TRANSITIONS:
-        raise IndexingError(
-            409, "invalid_transition", f"an index cannot go from {index.status} to {status}"
-        )
-    if index.is_default and status != "ready":
-        raise IndexingError(409, "is_default", "the default index cannot be retired")
-    await conn.execute("UPDATE indexes SET status = %s WHERE id = %s", (status, index.id))
-    return await get(conn, collection_id, name)
-
-
-async def set_default(conn: AsyncConnection[Any], collection_id: int, name: str) -> Index:
-    index = await get(conn, collection_id, name)
-    if index.status != "ready":
-        raise IndexingError(409, "not_ready", f"index {name} is {index.status}, not ready")
-    await conn.execute(
-        "UPDATE collections SET default_index_id = %s WHERE id = %s", (index.id, collection_id)
-    )
-    return await get(conn, collection_id, name)
-
-
-async def delete(conn: AsyncConnection[Any], collection_id: int, name: str) -> Index:
-    index = await get(conn, collection_id, name)
-    if index.is_default:
-        raise IndexingError(409, "is_default", "the default index cannot be deleted")
-    await drop(conn, index.id, index.embed_dim is not None)
-    return index
-
-
-async def drop(conn: AsyncConnection[Any], index_id: int, has_vectors: bool) -> None:
-    """Remove the vector table first; chunks, state and statistics go by cascade."""
-    if has_vectors:
-        await conn.execute(sql.SQL("DROP TABLE IF EXISTS {}").format(vector_table(index_id)))
-    await conn.execute("DELETE FROM indexes WHERE id = %s", (index_id,))
-
-
-async def drop_vector_tables(conn: AsyncConnection[Any], collection_id: int) -> None:
-    """Before a collection is deleted: its indexes' vector tables are not cascaded."""
-    cur = await conn.execute(
-        "SELECT id FROM indexes WHERE collection_id = %s AND embed_dim IS NOT NULL",
-        (collection_id,),
-    )
-    for (index_id,) in await cur.fetchall():
-        await conn.execute(sql.SQL("DROP TABLE IF EXISTS {}").format(vector_table(int(index_id))))
+async def before_collection_delete(conn: AsyncConnection[Any], collection_id: int) -> None:
+    """Drop the vector table, which the deletion does not cascade to. The lock waits for
+    a rebuild that may be creating another one."""
+    await drop_vector_table(conn, (await get(conn, collection_id, "rebuild")).id)
 
 
 async def counts(conn: AsyncConnection[Any], index_id: int) -> dict[str, Any]:
-    """Documents per state, queue length and truncated chunks (3.5, 10.3)."""
+    """Documents per state, queue length and truncated chunks (3.3, 10.3)."""
     async with conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(
             "SELECT state, count(*) AS n, count(*) FILTER (WHERE queued) AS queued,"
@@ -468,7 +408,7 @@ async def normaliser_for(conn: AsyncConnection[Any], index: Index) -> Normaliser
     norm = normalising.build(index.normaliser, body)
     if norm.version != index.normaliser_version:
         raise NormaliserError(
-            f"index {index.name} pins {index.normaliser} {index.normaliser_version},"
+            f"the index pins {index.normaliser} {index.normaliser_version},"
             f" the service has {norm.version}"
         )
     return norm

@@ -148,7 +148,12 @@ def compare(recorded: dict[int, str], files: list[Migration]) -> Status:
 def _apply(conn: psycopg.Connection, schema: str, mig: Migration) -> None:
     with conn.transaction():
         conn.execute(sql.SQL("SET LOCAL search_path TO {}, public").format(sql.Identifier(schema)))
-        conn.execute(mig.sql.encode())
+        try:
+            conn.execute(mig.sql.encode())
+        except errors.RaiseException as exc:  # the file itself refuses this database
+            raise MigrationError(
+                f"migration {mig.version:04d}: {exc.diag.message_primary}"
+            ) from exc
         conn.execute(
             sql.SQL(
                 "INSERT INTO {}.schema_migrations (version, name, checksum) VALUES (%s, %s, %s)"

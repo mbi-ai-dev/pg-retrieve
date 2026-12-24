@@ -15,7 +15,7 @@ from pg_retrieve.indexes import stats
 
 pytestmark = pytest.mark.db
 
-INDEX = f"/collections/{COLL}/indexes/default"
+INDEX = f"/collections/{COLL}/index"
 
 
 def base_config(**bm25: Any) -> dict[str, Any]:

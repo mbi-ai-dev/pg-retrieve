@@ -43,14 +43,13 @@ async def get_chunk(
     who: CallerDep,
     conn: ConnDep,
     svc: ServiceDep,
-    index: str | None = None,
     fields: Annotated[str | None, Query(description="comma-separated field names")] = None,
     text: Literal["full", "snippet"] = "full",
 ) -> dict[str, Any]:
     names = [f for f in (fields or "").split(",") if f]
     try:
         return await reading.get_chunk(
-            conn, who, chunk_id, index=index, fields=names, text=text,
+            conn, who, chunk_id, fields=names, text=text,
             snippet_chars=svc.config.search.snippet_chars,
         )  # fmt: skip
     except ScopeError as exc:

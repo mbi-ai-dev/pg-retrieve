@@ -30,10 +30,11 @@ POLL_S = 2.0
 """How long an idle worker waits before looking for work again."""
 
 
-@dataclass(frozen=True)
+@dataclass
 class Claim:
     document_id: int
     index_id: int
+    revision: int | None = None  # of the index when the work began (3.5)
 
 
 async def claim(conn: AsyncConnection[Any], lease_s: int) -> Claim | None:
@@ -69,17 +70,21 @@ async def work_once(
 
 
 async def process(pool: AsyncConnectionPool, embedders: Mapping[str, Embedder], c: Claim) -> None:
+    """Do what is missing for one document. A document or an index that changed since the
+    work began ends it: the change has reset the row, and the next claim starts over."""
     async with pool.connection() as conn:
-        index = await by_id(conn, c.index_id)
         doc = await fill.lock_document(conn, c.document_id, share=True)
+        index = await by_id(conn, c.index_id, "share")
         if index is None or doc is None:
             return
+        c.revision = index.revision
         st = await fill.lock_state(conn, index.id, doc.id)
-        present, _ = await fill.chunks_present(conn, index, doc)
-        if st.n_chunks is None or present < st.n_chunks:
+        have = await fill.chunks_present(conn, index, doc)
+        if st.server_fill and (st.n_chunks is None or have.chunks < st.n_chunks):
             await fill.chunk_document(conn, index, doc)
+        await fill.rebuild_lexical(conn, index, doc)
         state = await fill.settle(conn, index, doc)
-        if state == "ready" or not fill.can_call(index, embedders):
+        if state == "ready" or not st.server_fill or not fill.can_call(index, embedders):
             await _done(conn, c)
             return
     assert index.embed_model is not None
@@ -87,6 +92,8 @@ async def process(pool: AsyncConnectionPool, embedders: Mapping[str, Embedder], 
     context = bool(index.chunker_options.get("context_header", False))
     while True:
         async with pool.connection() as conn:
+            if not await _unchanged(conn, doc, index):
+                return
             rows = await _without_vectors(conn, index, doc, embedder.batch_size)
         if not rows:
             break
@@ -100,9 +107,8 @@ async def process(pool: AsyncConnectionPool, embedders: Mapping[str, Embedder], 
                 f"the model returned a vector that is not of dimension {index.embed_dim}"
             )
         async with pool.connection() as conn:
-            current = await fill.lock_document(conn, doc.id, share=True)
-            if current is None or current.version != doc.version:
-                return  # a newer write reset the row; the next claim builds it
+            if not await _unchanged(conn, doc, index):
+                return
             await fill.insert_vectors(
                 conn,
                 index,
@@ -113,11 +119,19 @@ async def process(pool: AsyncConnectionPool, embedders: Mapping[str, Embedder], 
                 ],
             )
     async with pool.connection() as conn:
-        current = await fill.lock_document(conn, doc.id, share=True)
-        if current is None or current.version != doc.version:
+        if not await _unchanged(conn, doc, index):
             return
-        if await fill.settle(conn, index, current) == "ready":
+        if await fill.settle(conn, index, doc) == "ready":
             await _done(conn, c)
+
+
+async def _unchanged(conn: AsyncConnection[Any], doc: fill.Doc, index: Index) -> bool:
+    """Whether both are as the work began with; they stay so until the transaction ends."""
+    now = await fill.lock_document(conn, doc.id, share=True)
+    if now is None or now.version != doc.version:
+        return False
+    current = await by_id(conn, index.id, "share")
+    return current is not None and current.revision == index.revision
 
 
 async def _without_vectors(
@@ -148,6 +162,9 @@ async def _failed(pool: AsyncConnectionPool, config: Config, c: Claim, exc: Exce
     message = f"{type(exc).__name__}: {exc}"[:1000]
     give_up = config.ingest.max_attempts if isinstance(exc, PermanentEmbeddingError) else None
     async with pool.connection() as conn:
+        index = await by_id(conn, c.index_id, "share")
+        if index is None or c.revision not in (None, index.revision):
+            return  # a rebuild has reset the row since
         await conn.execute(
             "UPDATE document_index_state SET attempts = coalesce(%s, attempts + 1),"
             " error = %s, updated_at = now(),"

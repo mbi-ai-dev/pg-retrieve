@@ -1,4 +1,4 @@
-"""Indexes, server-side filling, chunk batches and the queue (docs/spec.md 3, 9.3, 10)."""
+"""The index, server-side filling, chunk batches and the queue (docs/spec.md 3, 9.3, 10)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from typing import Any
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
-from helpers import Cli, h, make_collection, token_for
+from helpers import Cli, h, make_collection, rebuild, token_for
 from psycopg import sql
 
 from pg_retrieve.client import content_hash, payload_hash
@@ -126,10 +126,6 @@ def put(client: TestClient, token: str, doc_id: str, text: str = TEXT, **body: A
     return r.json()
 
 
-def new_index(client: TestClient, root: str, name: str, **body: Any) -> Any:
-    return client.post(f"{BASE}/indexes", json={"name": name, **body}, headers=h(root))
-
-
 def drain(client: TestClient) -> int:
     """Run the queue in the test until it is empty; returns the rows processed."""
     svc = client.app.state.service  # type: ignore[attr-defined]
@@ -141,12 +137,12 @@ def drain(client: TestClient) -> int:
     return n
 
 
-def state(db: psycopg.Connection, index: str, doc_id: str) -> dict[str, Any]:
+def state(db: psycopg.Connection, doc_id: str) -> dict[str, Any]:
     cur = db.execute(
         "SELECT s.state, s.version, s.n_chunks, s.queued, s.attempts, s.error, s.truncated"
-        " FROM document_index_state s JOIN indexes i ON i.id = s.index_id"
-        " JOIN documents d ON d.id = s.document_id WHERE i.name = %s AND d.doc_id = %s",
-        (index, doc_id),
+        " FROM document_index_state s JOIN documents d ON d.id = s.document_id"
+        " WHERE d.doc_id = %s",
+        (doc_id,),
     )
     row = cur.fetchone()
     assert row is not None
@@ -154,14 +150,13 @@ def state(db: psycopg.Connection, index: str, doc_id: str) -> dict[str, Any]:
     return dict(zip(keys, row, strict=True))
 
 
-def chunks(db: psycopg.Connection, index: str, doc_id: str) -> list[dict[str, Any]]:
+def chunks(db: psycopg.Connection, doc_id: str) -> list[dict[str, Any]]:
     cur = db.execute(
         "SELECT c.seq, c.chunk_id, c.doc_version, c.line_start, c.line_end, c.page_start,"
         " c.page_end, c.heading_path, c.lex_len, c.char_start, c.char_end"
-        " FROM chunks c JOIN indexes i ON i.id = c.index_id"
-        " JOIN documents d ON d.id = c.document_id WHERE i.name = %s AND d.doc_id = %s"
+        " FROM chunks c JOIN documents d ON d.id = c.document_id WHERE d.doc_id = %s"
         " ORDER BY c.doc_version, c.seq",
-        (index, doc_id),
+        (doc_id,),
     )
     keys = (
         "seq",
@@ -179,28 +174,26 @@ def chunks(db: psycopg.Connection, index: str, doc_id: str) -> list[dict[str, An
     return [dict(zip(keys, r, strict=True)) for r in cur.fetchall()]
 
 
-# the default index and server-side chunking ---------------------------------------------
+# a new collection and server-side chunking ---------------------------------------------
 
 
-def test_new_collection_has_a_ready_lexical_default(client: TestClient, writer: str) -> None:
-    listed = client.get(f"{BASE}/indexes", headers=h(writer)).json()["indexes"]
-    assert [(i["name"], i["status"], i["default"]) for i in listed] == [("default", "ready", True)]
-    assert listed[0]["embedding"] is None
-    assert listed[0]["lexical_backend"] == "tsvector"
-    assert listed[0]["chunker_version"].startswith("markdown/")
+def test_new_collection_has_a_lexical_index(client: TestClient, writer: str) -> None:
+    got = client.get(f"{BASE}/index", headers=h(writer)).json()
+    assert got["embedding"] is None
+    assert got["lexical_backend"] == "tsvector"
+    assert got["chunker_version"].startswith("markdown/")
+    assert (got["documents"], got["queued"], got["lex_stats"]) == (0, 0, None)
 
 
-def test_put_chunks_into_the_default_index(
-    client: TestClient, writer: str, db: psycopg.Connection
-) -> None:
+def test_put_chunks_the_document(client: TestClient, writer: str, db: psycopg.Connection) -> None:
     pages = [{"page": 1, "start": 0}, {"page": 2, "start": TEXT.index("## Part 2")}]
     body = put(client, writer, "rb", pages=pages)
-    assert body["indexes"] == {"default": "ready"}
-    st = state(db, "default", "rb")
-    rows = chunks(db, "default", "rb")
+    assert body["state"] == "ready"
+    st = state(db, "rb")
+    rows = chunks(db, "rb")
     assert st["version"] == content_hash(TEXT)
     assert st["n_chunks"] == len(rows) > 1
-    cv = client.get(f"{BASE}/indexes/default", headers=h(writer)).json()["chunker_version"]
+    cv = client.get(f"{BASE}/index", headers=h(writer)).json()["chunker_version"]
     for r in rows:
         assert r["chunk_id"] == chunk_id("rb", st["version"], cv, r["seq"])
         assert r["line_start"] == TEXT.count("\n", 0, r["char_start"]) + 1
@@ -217,8 +210,8 @@ def test_same_text_in_two_documents(
 ) -> None:
     put(client, writer, "a", SMALL)
     put(client, writer, "b", SMALL)
-    ids_a = {r["chunk_id"] for r in chunks(db, "default", "a")}
-    ids_b = {r["chunk_id"] for r in chunks(db, "default", "b")}
+    ids_a = {r["chunk_id"] for r in chunks(db, "a")}
+    ids_b = {r["chunk_id"] for r in chunks(db, "b")}
     assert ids_a
     assert ids_b
     assert not ids_a & ids_b
@@ -228,9 +221,9 @@ def test_replacing_a_document_supersedes_its_chunks(
     client: TestClient, writer: str, db: psycopg.Connection
 ) -> None:
     put(client, writer, "rb", SMALL)
-    old = chunks(db, "default", "rb")
+    old = chunks(db, "rb")
     put(client, writer, "rb", SMALL + "\nA second paragraph.\n")
-    new = chunks(db, "default", "rb")
+    new = chunks(db, "rb")
     assert {r["doc_version"] for r in new} == {content_hash(SMALL + "\nA second paragraph.\n")}
     cur = db.execute("SELECT chunk_id, version FROM chunk_history")
     assert {r[0] for r in cur.fetchall()} == {r["chunk_id"] for r in old}
@@ -240,17 +233,18 @@ def test_fill_none_leaves_the_document_pending(
     client: TestClient, writer: str, db: psycopg.Connection
 ) -> None:
     body = put(client, writer, "rb", fill="none")
-    assert body["indexes"] == {"default": "pending"}
-    assert chunks(db, "default", "rb") == []
-    assert put(client, writer, "rb")["indexes"] == {"default": "ready"}
+    assert body["state"] == "pending"
+    assert chunks(db, "rb") == []
+    assert put(client, writer, "rb")["state"] == "ready"
 
 
-# index lifecycle ----------------------------------------------------------------------------
+# settings -----------------------------------------------------------------------------------
 
 
-def test_create_validation(client: TestClient, writer: str, root: str) -> None:
-    r = new_index(client, writer, "x")
-    assert r.status_code == 403
+def test_settings_are_checked(client: TestClient, writer: str, root: str) -> None:
+    url = f"{BASE}/index:rebuild"
+    assert client.post(url, json={}, headers=h(writer)).status_code == 403
+    before = client.get(f"{BASE}/index", headers=h(root)).json()
     cases = {
         "embedding": ("nope", "unknown model"),
         "normaliser": ("nope", "unknown normaliser"),
@@ -259,79 +253,50 @@ def test_create_validation(client: TestClient, writer: str, root: str) -> None:
         "chunker_options": ({"max_chars": 1}, "chunker"),
     }
     for field, (value, needle) in cases.items():
-        r = new_index(client, root, "x", **{field: value})
+        r = client.post(url, json={field: value}, headers=h(root))
         assert r.status_code == 422, field
         assert needle in " ".join(r.json()["detail"]["problems"]), (field, r.json())
-    r = new_index(client, root, "x", embedding="wide")
+    r = client.post(url, json={"embedding": "wide"}, headers=h(root))
     assert "HNSW limit" in r.json()["detail"]["problems"][0]
-    r = new_index(client, root, "x", embedding="short")
+    r = client.post(url, json={"embedding": "short"}, headers=h(root))
     assert "over the model's 512" in r.json()["detail"]["problems"][0]
-    assert new_index(client, root, "default").status_code == 409
+    assert client.get(f"{BASE}/index", headers=h(root)).json() == before
 
 
-def test_status_default_and_delete(
+def test_deleting_the_collection_drops_the_vector_table(
     client: TestClient, writer: str, root: str, db: psycopg.Connection
 ) -> None:
-    r = new_index(client, root, "loc", embedding="worker", fill="none")
-    assert r.status_code == 201, r.text
-    assert r.json()["status"] == "building"
-    url = f"{BASE}/indexes/loc"
-    assert (
-        client.put(f"{BASE}/default-index", json={"index": "loc"}, headers=h(root)).status_code
-        == 409
-    )
-    assert (
-        client.put(f"{url}/status", json={"status": "retired"}, headers=h(root)).status_code == 409
-    )
-    assert client.put(f"{url}/status", json={"status": "ready"}, headers=h(root)).status_code == 200
-    assert client.put(f"{BASE}/default-index", json={"index": "loc"}, headers=h(root)).json()[
-        "default"
-    ]
-    assert client.delete(url, headers=h(root)).status_code == 409
-    assert (
-        client.put(f"{url}/status", json={"status": "retired"}, headers=h(root)).status_code == 409
-    )
-    client.put(f"{BASE}/default-index", json={"index": "default"}, headers=h(root))
-    row = db.execute("SELECT id FROM indexes WHERE name = 'loc'").fetchone()
-    assert row is not None
-    table = f"chunk_vectors_{row[0]}"
-    assert db.execute("SELECT to_regclass(%s)", (table,)).fetchone() != (None,)
-    assert client.delete(url, headers=h(root)).status_code == 204
-    assert db.execute("SELECT to_regclass(%s)", (table,)).fetchone() == (None,)
-
-
-def test_deleting_the_collection_drops_vector_tables(
-    client: TestClient, writer: str, root: str, db: psycopg.Connection
-) -> None:
-    new_index(client, root, "loc", embedding="worker")
-    assert db.execute(
-        "SELECT count(*) FROM pg_tables WHERE tablename LIKE 'chunk_vectors_%%'"
-        " AND schemaname = current_schema()"
-    ).fetchone() == (1,)
+    rebuild(client, root, COLL, embedding="worker")
+    assert vector_tables(db) == 1
     assert client.delete(BASE, headers=h(root)).status_code == 204
-    assert db.execute(
+    assert vector_tables(db) == 0
+
+
+def vector_tables(db: psycopg.Connection) -> int:
+    row = db.execute(
         "SELECT count(*) FROM pg_tables WHERE tablename LIKE 'chunk_vectors_%%'"
         " AND schemaname = current_schema()"
-    ).fetchone() == (0,)
+    ).fetchone()
+    assert row is not None
+    return int(row[0])
 
 
 # the queue ----------------------------------------------------------------------------------
 
 
-def test_server_fill_of_a_new_index_embeds_through_the_queue(
+def test_a_new_embedding_is_filled_through_the_queue(
     client: TestClient, writer: str, root: str, fake: FakeEmbedder, db: psycopg.Connection
 ) -> None:
     put(client, writer, "rb")
-    r = new_index(client, root, "emb", embedding="fake")
-    assert r.json()["queued"] == 1
+    assert rebuild(client, root, COLL, embedding="fake")["queued"] == 1
     assert drain(client) == 1
-    st = state(db, "emb", "rb")
+    st = state(db, "rb")
     assert st["state"] == "ready"
     assert not st["queued"]
     n = st["n_chunks"]
     assert len(fake.inputs) == n
     assert fake.inputs[0].startswith("doc: R_b at LEP | R_b > Part 0\n# R_b\n")
-    got = client.get(f"{BASE}/indexes/emb", headers=h(root)).json()
+    got = client.get(f"{BASE}/index", headers=h(root)).json()
     assert got["states"]["ready"] == 1
     assert got["queued"] == 0
 
@@ -342,71 +307,70 @@ def test_a_too_long_chunk_is_embedded_shortened(
     fake.max_input_tokens = 1500
     put(client, writer, "rb")
     put(client, writer, "small", SMALL)
-    new_index(client, root, "emb", embedding="fake")
+    rebuild(client, root, COLL, embedding="fake")
     drain(client)
-    st = state(db, "emb", "rb")
+    st = state(db, "rb")
     assert (st["state"], st["error"]) == ("ready", None)
-    rows = chunks(db, "emb", "rb")
+    rows = chunks(db, "rb")
     long = [r for r in rows if r["char_end"] - r["char_start"] > 1500]
     assert long  # stored whole, for the lexical leg and for reading
     assert st["truncated"] == len(long)
-    assert state(db, "emb", "small")["truncated"] == 0
+    assert state(db, "small")["truncated"] == 0
     assert all(len(i) <= 1500 for i in fake.inputs)
-    got = client.get(f"{BASE}/indexes/emb", headers=h(root)).json()
+    got = client.get(f"{BASE}/index", headers=h(root)).json()
     assert got["truncated_chunks"] == len(long)
 
 
 def test_a_write_is_lexical_until_embedded(
     client: TestClient, writer: str, root: str, db: psycopg.Connection
 ) -> None:
-    new_index(client, root, "emb", embedding="fake")
+    rebuild(client, root, COLL, embedding="fake")
     body = put(client, writer, "rb")
-    assert body["indexes"] == {"default": "ready", "emb": "lexical"}
-    assert state(db, "emb", "rb")["version"] == content_hash(TEXT)  # served lexically
+    assert body["state"] == "lexical"
+    assert state(db, "rb")["version"] == content_hash(TEXT)  # served lexically
     drain(client)
-    assert state(db, "emb", "rb")["state"] == "ready"
+    assert state(db, "rb")["state"] == "ready"
     # a new version keeps the old one served until it is ready
     put(client, writer, "rb", SMALL)
-    st = state(db, "emb", "rb")
+    st = state(db, "rb")
     assert (st["state"], st["version"]) == ("lexical", content_hash(TEXT))
     drain(client)
-    st = state(db, "emb", "rb")
+    st = state(db, "rb")
     assert (st["state"], st["version"]) == ("ready", content_hash(SMALL))
-    assert {r["doc_version"] for r in chunks(db, "emb", "rb")} == {content_hash(SMALL)}
+    assert {r["doc_version"] for r in chunks(db, "rb")} == {content_hash(SMALL)}
 
 
 @pytest.mark.parametrize("fake", [FakeEmbedder(fail=True)])
 def test_failures_retry_then_fail(
     client: TestClient, writer: str, root: str, db: psycopg.Connection
 ) -> None:
-    new_index(client, root, "emb", embedding="fake")
+    rebuild(client, root, COLL, embedding="fake")
     put(client, writer, "rb")
     assert drain(client) == 1
-    st = state(db, "emb", "rb")
+    st = state(db, "rb")
     assert (st["attempts"], st["state"], st["queued"]) == (1, "lexical", True)
     assert "endpoint is down" in st["error"]
     assert drain(client) == 0  # the retry delay holds it back
     db.execute("UPDATE document_index_state SET lease_until = NULL")
     drain(client)
-    st = state(db, "emb", "rb")
+    st = state(db, "rb")
     assert (st["state"], st["queued"]) == ("failed", False)
-    r = client.post(f"{BASE}/indexes/emb:retry", headers=h(writer))
+    r = client.post(f"{BASE}/index:retry", headers=h(writer))
     assert r.json() == {"queued": 1}
-    assert state(db, "emb", "rb")["queued"]
+    assert state(db, "rb")["queued"]
 
 
 @pytest.mark.parametrize("fake", [FakeEmbedder(fail=True)])
 def test_diff_lists_failed_and_a_repost_retries(
     client: TestClient, writer: str, root: str, db: psycopg.Connection
 ) -> None:
-    new_index(client, root, "emb", embedding="fake")
+    rebuild(client, root, COLL, embedding="fake")
     put(client, writer, "rb")
     put(client, writer, "waits", SMALL)
     db.execute(
         "UPDATE document_index_state SET state = 'failed', queued = false, attempts = 5,"
         " error = 'endpoint is down' WHERE document_id ="
         " (SELECT id FROM documents WHERE doc_id = 'rb')"
-        " AND index_id = (SELECT id FROM indexes WHERE name = 'emb')"
     )
     meta = payload_hash(None, None, None, None)
     manifest = [
@@ -418,8 +382,8 @@ def test_diff_lists_failed_and_a_repost_retries(
 
     body = put(client, writer, "rb")
     assert body["changed"] is False
-    assert body["indexes"]["emb"] == "lexical"
-    st = state(db, "emb", "rb")
+    assert body["state"] == "lexical"
+    st = state(db, "rb")
     assert (st["state"], st["queued"], st["attempts"], st["error"]) == ("lexical", True, 0, None)
     r = client.post(f"{BASE}/diff", json={"manifest": manifest}, headers=h(writer))
     assert r.json()["to_upload"] == []
@@ -428,12 +392,12 @@ def test_diff_lists_failed_and_a_repost_retries(
 # chunk batches from a worker -----------------------------------------------------------------
 
 
-def batch(client: TestClient, token: str, index: str, **body: Any) -> Any:
-    return client.post(f"{BASE}/indexes/{index}/chunks", json=body, headers=h(token))
+def batch(client: TestClient, token: str, **body: Any) -> Any:
+    return client.post(f"{BASE}/index/chunks", json=body, headers=h(token))
 
 
 def test_worker_batches(client: TestClient, writer: str, root: str, db: psycopg.Connection) -> None:
-    idx = new_index(client, root, "loc", embedding="worker", fill="none").json()
+    idx = rebuild(client, root, COLL, embedding="worker", fill="none")
     put(client, writer, "s", SMALL, fill="none")
     version = content_hash(SMALL)
     start = SMALL.index("One")
@@ -452,16 +416,15 @@ def test_worker_batches(client: TestClient, writer: str, root: str, db: psycopg.
         "n_chunks": 2,
     }
 
-    r = batch(client, writer, "loc", **common, chunks=[chunk])
+    r = batch(client, writer, **common, chunks=[chunk])
     assert r.status_code == 422  # no vectors and the server cannot embed
-    r = batch(client, writer, "loc", **common, chunks=[{**chunk, "vector": [1, 0, 0]}])
+    r = batch(client, writer, **common, chunks=[{**chunk, "vector": [1, 0, 0]}])
     assert r.status_code == 200, r.text
     assert r.json()["state"] == "pending"
     assert (
         batch(
             client,
             writer,
-            "loc",
             **{**common, "n_chunks": 3},
             chunks=[{**chunk, "vector": [1, 0, 0]}],
         ).status_code
@@ -471,33 +434,25 @@ def test_worker_batches(client: TestClient, writer: str, root: str, db: psycopg.
         batch(
             client,
             writer,
-            "loc",
             **common,
             chunks=[{**chunk, "text": "other", "vector": [1, 0, 0]}],
         ).status_code
         == 409
     )
     assert (
-        batch(client, writer, "loc", **{**common, "embed_fingerprint": "x"}, chunks=[]).status_code
-        == 409
+        batch(client, writer, **{**common, "embed_fingerprint": "x"}, chunks=[]).status_code == 409
     )
+    assert batch(client, writer, **{**common, "version": "0" * 64}, chunks=[]).status_code == 409
     assert (
-        batch(client, writer, "loc", **{**common, "version": "0" * 64}, chunks=[]).status_code
-        == 409
-    )
-    assert (
-        batch(
-            client, writer, "loc", **common, chunks=[{**chunk, "seq": 1, "vector": [1, 0]}]
-        ).status_code
+        batch(client, writer, **common, chunks=[{**chunk, "seq": 1, "vector": [1, 0]}]).status_code
         == 422
     )
-    r = batch(client, writer, "loc", **common, chunks=[{**chunk, "seq": 1, "truncated": True}])
+    r = batch(client, writer, **common, chunks=[{**chunk, "seq": 1, "truncated": True}])
     assert r.status_code == 422  # truncated without a vector
     # a resend is idempotent; the second chunk completes the document
     r = batch(
         client,
         writer,
-        "loc",
         **common,
         chunks=[
             {**chunk, "vector": [1, 0, 0], "truncated": True},  # not stored, so not counted
@@ -505,19 +460,18 @@ def test_worker_batches(client: TestClient, writer: str, root: str, db: psycopg.
         ],
     )
     assert r.json()["state"] == "ready"
-    assert state(db, "loc", "s")["truncated"] == 1
-    assert len(chunks(db, "loc", "s")) == 2
+    assert state(db, "s")["truncated"] == 1
+    assert len(chunks(db, "s")) == 2
 
 
 def test_worker_adds_vectors_to_server_chunks(
     client: TestClient, writer: str, root: str, db: psycopg.Connection
 ) -> None:
-    idx = new_index(client, root, "loc", embedding="worker").json()
-    assert put(client, writer, "s", SMALL)["indexes"]["loc"] == "lexical"
-    stored = chunks(db, "loc", "s")
+    idx = rebuild(client, root, COLL, embedding="worker")
+    assert put(client, writer, "s", SMALL)["state"] == "lexical"
+    stored = chunks(db, "s")
     cur = db.execute(
-        "SELECT seq, char_start, char_end, part, heading_path, text FROM chunks c"
-        " JOIN indexes i ON i.id = c.index_id WHERE i.name = 'loc' ORDER BY seq"
+        "SELECT seq, char_start, char_end, part, heading_path, text FROM chunks ORDER BY seq"
     )
     posted = [
         {
@@ -534,7 +488,6 @@ def test_worker_adds_vectors_to_server_chunks(
     r = batch(
         client,
         writer,
-        "loc",
         doc_id="s",
         version=content_hash(SMALL),
         chunker_version=idx["chunker_version"],

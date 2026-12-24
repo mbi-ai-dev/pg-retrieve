@@ -18,9 +18,7 @@ TOKEN_PREFIX = "pgr_"
 _TOKEN = re.compile(r"^pgr_[A-Za-z0-9_-]{43}$")
 COLLECTION_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*$")
 LOCAL_SUBJECT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]*$")
-RESERVED_SEGMENTS = frozenset(
-    {"grants", "documents", "indexes", "lexicons", "profiles", "diff", "default-index"}
-)
+RESERVED_SEGMENTS = frozenset({"grants", "documents", "index", "lexicons", "profiles", "diff"})
 
 
 def valid_collection_name(name: str) -> bool:

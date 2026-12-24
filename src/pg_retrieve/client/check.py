@@ -93,7 +93,6 @@ def add_parser(sub: Any) -> None:
         "vectors. Settings as for `pg-retrieve fill`.",
     )
     p.add_argument("collection")
-    p.add_argument("index")
     p.add_argument(
         "--embed-url", help="the model server's OpenAI base URL; default PG_RETRIEVE_EMBED_URL"
     )
@@ -131,7 +130,7 @@ def run(args: argparse.Namespace, client: Client | None = None) -> int:
     cfg = EndpointConfig(base_url=embed_url, timeout_ms=max(1, int(args.timeout * 1000)))
     with client:
         try:
-            target = target_of(client, args.collection, args.index, args.embed_model)
+            target = target_of(client, args.collection, args.embed_model)
             result = asyncio.run(_run(client, target, cfg, args.samples, args.min_cosine))
         except FillError as exc:
             print(f"{name}: {exc}", file=sys.stderr)
@@ -170,7 +169,7 @@ async def check(
     index) and `CheckError` when there is nothing to compare or the model server fails."""
     picked = await asyncio.to_thread(_inputs, client, target, samples)
     if not picked:
-        raise CheckError(f"index {target.index} has no documents to sample")
+        raise CheckError(f"{target.collection} has no documents to sample")
     texts = [s.text for s in picked]
     size = target.model.batch_size
     try:
@@ -185,9 +184,7 @@ async def check(
     service: list[list[float]] = []
     service_model = ""
     for i in range(0, len(texts), REQUEST):
-        got = await asyncio.to_thread(
-            client.embed, target.collection, target.index, texts[i : i + REQUEST]
-        )
+        got = await asyncio.to_thread(client.embed, target.collection, texts[i : i + REQUEST])
         service += got["vectors"]
         service_model = str(got["model"])
     cos = [_cosine(a, b) for a, b in zip(service, worker, strict=True)]
@@ -216,7 +213,7 @@ async def check(
 def _inputs(client: Client, target: Target, samples: int) -> list[Sample]:
     """A document input (the middle chunk, as 12.8 embeds it) and a query input (the
     query prefix and the title) from documents spread evenly over the index."""
-    rows = list(client.index_documents(target.collection, target.index, ALL))
+    rows = list(client.index_documents(target.collection, ALL))
     n = len(rows)
     chosen = rows if n <= samples else [rows[k * n // samples] for k in range(samples)]
     out: list[Sample] = []

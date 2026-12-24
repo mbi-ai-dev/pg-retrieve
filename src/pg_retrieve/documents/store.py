@@ -308,9 +308,15 @@ async def delete(
         raise DocumentError(404, "not_found", "document not found")
     if if_match is not None and if_match != row[1]:
         raise DocumentError(409, "version_mismatch", "the document has changed", version=row[1])
+    await _hold_index(conn, collection_id)
     await conn.execute("DELETE FROM documents WHERE id = %s", (row[0],))
     await _change(conn, collection_id, doc_id, None, "delete")
     await auth_store.audit(conn, principal_id, "document.delete", "ok", object_id=doc_id)
+
+
+async def _hold_index(conn: AsyncConnection[Any], collection_id: int) -> None:
+    """Wait for a rebuild (3.5): it and the cascade of a deletion lock the same chunks."""
+    await conn.execute("SELECT 1 FROM indexes WHERE collection_id = %s FOR SHARE", (collection_id,))
 
 
 async def delete_many(
@@ -339,6 +345,12 @@ async def delete_many(
             count=len(present),
             total=total,
         )
+    await conn.execute(
+        "SELECT 1 FROM documents WHERE collection_id = %s AND doc_id = ANY(%s)"
+        " ORDER BY id FOR UPDATE",
+        (collection_id, present),
+    )
+    await _hold_index(conn, collection_id)
     await conn.execute(
         "DELETE FROM documents WHERE collection_id = %s AND doc_id = ANY(%s)",
         (collection_id, present),

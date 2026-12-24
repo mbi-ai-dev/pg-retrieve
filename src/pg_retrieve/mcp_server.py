@@ -72,8 +72,8 @@ _INSTRUCTIONS: list[tuple[tuple[str, ...], str]] = [
 _SEARCH = (
     "Find chunks of documents in the readable collections. Give `lex` and `vec` queries, "
     "or a plain `query`. Each hit has the document id, title, heading path, line and page "
-    "range, a snippet and score components; the response names the index used per "
-    "collection. Leave `expand`, `expand_hits`, `lex_ranker` and `explain` unset: they "
+    "range, a snippet and score components; the response gives the index settings used "
+    "per collection. Leave `expand`, `expand_hits`, `lex_ranker` and `explain` unset: they "
     "are switches for evaluation."
 )
 
@@ -113,9 +113,6 @@ DocId = Annotated[str, Field(description="a document id, or an alias scheme:valu
 InCollection = Annotated[
     str | None,
     Field(description="the document's collection; needed only when the id is in several"),
-]
-IndexName = Annotated[
-    str | None, Field(description="a named index; omit unless an evaluation asks for one")
 ]
 
 
@@ -184,9 +181,6 @@ def build(config: McpConfig) -> MCPServer:
             dict[str, Any] | None,
             Field(description="metadata filters, by the fields of list_collections"),
         ] = None,
-        index: Annotated[
-            str | None, Field(description="a named index; default each collection's")
-        ] = None,
         mode: Literal["lex", "vec", "hybrid"] = "hybrid",
         rerank: bool | None = None,
         limit: Annotated[int, Field(ge=1, le=50)] = 10,
@@ -210,7 +204,7 @@ def build(config: McpConfig) -> MCPServer:
         svc, who = _state(ctx)
         given = {
             "query": query, "lex": lex or [], "vec": vec or [], "hyde": hyde,
-            "collections": collections, "filters": filters, "index": index, "mode": mode,
+            "collections": collections, "filters": filters, "mode": mode,
             "rerank": rerank, "limit": limit, "max_per_doc": max_per_doc,
             "fields": fields or [], "text": text, "expand": expand,
             "expand_hits": expand_hits, "lex_ranker": lex_ranker, "explain": explain,
@@ -229,7 +223,7 @@ def build(config: McpConfig) -> MCPServer:
         return _result(out)
 
     @server.tool(
-        description="The readable collections: description, document count, indexes, the "
+        description="The readable collections: description, document count, index settings, the "
         "filterable fields with example values, alias schemes, and guidance for agents.",
         annotations=READ_ONLY,
         structured_output=False,
@@ -279,10 +273,10 @@ def build(config: McpConfig) -> MCPServer:
         structured_output=False,
     )
     async def outline(
-        ctx: Context, doc_id: DocId, collection: InCollection = None, index: IndexName = None
+        ctx: Context, doc_id: DocId, collection: InCollection = None
     ) -> CallToolResult:
         async def run(conn: AsyncConnection[Any], svc: Service, who: Caller) -> dict[str, Any]:
-            return await reading.outline(conn, who, doc_id, collection=collection, index=index)
+            return await reading.outline(conn, who, doc_id, collection=collection)
 
         return await _call(ctx, run)
 
@@ -320,13 +314,12 @@ def build(config: McpConfig) -> MCPServer:
     async def get_chunk(
         ctx: Context,
         chunk_id: str,
-        index: IndexName = None,
         fields: list[str] | None = None,
         text: Literal["full", "snippet"] = "full",
     ) -> CallToolResult:
         async def run(conn: AsyncConnection[Any], svc: Service, who: Caller) -> dict[str, Any]:
             return await reading.get_chunk(
-                conn, who, chunk_id, index=index, fields=fields or [], text=text,
+                conn, who, chunk_id, fields=fields or [], text=text,
                 snippet_chars=svc.config.search.snippet_chars,
             )  # fmt: skip
 

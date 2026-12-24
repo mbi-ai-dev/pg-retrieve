@@ -179,17 +179,17 @@ def _tsquery(lexemes: list[str]) -> sql.Composable:
 # vector (13.5) ------------------------------------------------------------------------------
 
 
-async def vector_type(conn: AsyncConnection[Any], index: Index) -> str:
-    """The column type of the index's vectors, such as `halfvec(768)`."""
+async def vector_type(conn: AsyncConnection[Any], index: Index) -> str | None:
+    """The column type of the index's vectors, such as `halfvec(768)`, or None when the
+    index was rebuilt since it was read: the query vector may be of another model (3.5)."""
     cur = await conn.execute(
         "SELECT format_type(atttypid, atttypmod) FROM pg_attribute"
-        " WHERE attrelid = to_regclass(%s) AND attname = 'embedding'",
-        (f"chunk_vectors_{index.id}",),
+        " WHERE attrelid = to_regclass(%s) AND attname = 'embedding'"
+        " AND EXISTS (SELECT 1 FROM indexes WHERE id = %s AND revision = %s)",
+        (f"chunk_vectors_{index.id}", index.id, index.revision),
     )
     row = await cur.fetchone()
-    if row is None or not _VECTOR_TYPE.match(str(row[0])):
-        raise RuntimeError(f"index {index.name} has no vector table")
-    return str(row[0])
+    return str(row[0]) if row is not None and _VECTOR_TYPE.match(str(row[0])) else None
 
 
 async def vector(
@@ -202,6 +202,8 @@ async def vector(
 ) -> LegResult:
     cfg = config.search.vec
     vtype = await vector_type(conn, index)
+    if vtype is None:
+        return LegResult([], notes=["an index was rebuilt during the search; no vector hits"])
     q = sql.SQL("({}::real[])::{}").format(sql.Literal(query_vector), sql.SQL(vtype))
     await _local(conn, "statement_timeout", config.search.db_timeout_ms)
     exact = predicate.active and await _estimate(conn, index, predicate) <= cfg.exact_max

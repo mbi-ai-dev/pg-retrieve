@@ -25,7 +25,6 @@ from pg_retrieve.documents import outline as outline_mod
 from pg_retrieve.documents import store as doc_store
 from pg_retrieve.documents.positions import Positions
 from pg_retrieve.indexes import store as index_store
-from pg_retrieve.indexes.store import Index, IndexingError
 from pg_retrieve.search import scope as scope_mod
 from pg_retrieve.search.pipeline import snippet
 from pg_retrieve.search.scope import ScopeError
@@ -311,44 +310,21 @@ async def read(
 # outline (4.4, 4.9) -------------------------------------------------------------------------
 
 
-async def index_for(conn: AsyncConnection[Any], coll: Collection, name: str | None) -> Index:
-    """The named index of a collection, which must be ready, or its default (3.3)."""
-    if name is None:
-        cur = await conn.execute(
-            "SELECT default_index_id FROM collections WHERE id = %s", (coll.id,)
-        )
-        row = await cur.fetchone()
-        index = await index_store.by_id(conn, int(row[0])) if row and row[0] else None
-        if index is None:
-            raise ReadingError(500, "no_default_index", "the collection has no default index")
-        return index
-    try:
-        index = await index_store.get(conn, coll.id, name)
-    except IndexingError:
-        index = None
-    if index is None or index.status != "ready":
-        ready = [i.name for i in await index_store.listing(conn, coll.id) if i.status == "ready"]
-        raise ReadingError(422, "index_not_ready", f"no ready index {name}", ready=ready)
-    return index
-
-
 async def outline(
     conn: AsyncConnection[Any],
     who: Caller,
     ref: str,
     *,
     collection: str | None = None,
-    index: str | None = None,
 ) -> dict[str, Any]:
     found = await find_document(conn, who, ref, collection)
     doc = found.doc
-    idx = await index_for(conn, found.collection, index)
     cur = await conn.execute(
         "SELECT c.chunk_id, c.char_start, c.char_end FROM chunks c"
         " JOIN document_index_state s ON s.document_id = c.document_id"
         " AND s.index_id = c.index_id AND s.version = c.doc_version"
-        " WHERE c.document_id = %s AND c.index_id = %s ORDER BY c.seq",
-        (doc["id"], idx.id),
+        " WHERE c.document_id = %s ORDER BY c.seq",
+        (doc["id"],),
     )
     chunks = [(str(r[0]), int(r[1]), int(r[2])) for r in await cur.fetchall()]
     pos = Positions(doc["text"], doc["pages"])
@@ -359,8 +335,6 @@ async def outline(
         "doc_id": doc["doc_id"],
         "title": doc["title"],
         "version": doc["version"],
-        "index": idx.name,
-        "fingerprint": idx.fingerprint,
         "metadata": _cut_lists(doc["metadata"]),
         "aliases": doc["aliases"],
         "summary": _summary(profile, doc["metadata"]),
@@ -432,16 +406,13 @@ _CHUNK = (
     " c.heading_path, c.line_start, c.line_end, c.page_start, c.page_end,"
     " CASE WHEN c.doc_version = d.version"
     " THEN substr(d.text, c.char_start + 1, c.char_end - c.char_start) ELSE c.text END,"
-    " d.doc_id, d.title, d.origin, d.fields, d.source, i.name, i.collection_id"
+    " d.doc_id, d.title, d.origin, d.fields, d.source, d.collection_id"
     " FROM chunks c"
     " JOIN document_index_state s ON s.document_id = c.document_id"
     " AND s.index_id = c.index_id AND s.version = c.doc_version"
     " JOIN documents d ON d.id = c.document_id"
-    " JOIN indexes i ON i.id = c.index_id"
-    " JOIN collections col ON col.id = i.collection_id"
+    " JOIN collections col ON col.id = d.collection_id"
     " WHERE c.chunk_id = %(chunk)s AND col.id = ANY(%(colls)s)"
-    " AND CASE WHEN %(index)s::text IS NULL THEN i.id = col.default_index_id"
-    " ELSE i.name = %(index)s AND i.status = 'ready' END"
     " ORDER BY col.name LIMIT 1"
 )
 
@@ -451,7 +422,6 @@ async def get_chunk(
     who: Caller,
     chunk_id: str,
     *,
-    index: str | None = None,
     fields: Sequence[str] = (),
     text: str = "full",
     snippet_chars: int = 300,
@@ -459,12 +429,12 @@ async def get_chunk(
     visible = await auth_store.visible_collections(conn, who)
     by_id = {c.id: name for name, (c, _) in visible.items()}
     async with conn.cursor() as cur:
-        await cur.execute(_CHUNK, {"chunk": chunk_id, "colls": list(by_id), "index": index})
+        await cur.execute(_CHUNK, {"chunk": chunk_id, "colls": list(by_id)})
         r = await cur.fetchone()
     if r is None:
-        raise await _missing_chunk(conn, chunk_id, by_id, index)
-    collection = by_id[int(r[19])]
-    profile = await doc_store.collection_profile(conn, int(r[19]))
+        raise await _missing_chunk(conn, chunk_id, by_id)
+    collection = by_id[int(r[18])]
+    profile = await doc_store.collection_profile(conn, int(r[18]))
     _check_fields(fields, [profile])
     cur2 = await conn.execute(
         "SELECT seq, chunk_id FROM chunks WHERE index_id = %s AND document_id = %s"
@@ -479,7 +449,6 @@ async def get_chunk(
         "doc_id": r[13],
         "title": r[14],
         "version": r[4],
-        "index": r[18],
         "part": r[6],
         "heading_path": list(r[7]),
         "lines": [r[8], r[9]],
@@ -500,15 +469,15 @@ async def get_chunk(
 
 
 async def _missing_chunk(
-    conn: AsyncConnection[Any], chunk_id: str, by_id: Mapping[int, str], index: str | None
+    conn: AsyncConnection[Any], chunk_id: str, by_id: Mapping[int, str]
 ) -> ReadingError:
     cur = await conn.execute(
         "SELECT h.collection_id, h.doc_id, h.version, h.line_start, h.line_end, d.version"
-        " FROM chunk_history h JOIN indexes i ON i.id = h.index_id"
+        " FROM chunk_history h"
         " LEFT JOIN documents d ON d.collection_id = h.collection_id AND d.doc_id = h.doc_id"
         " WHERE h.chunk_id = %s AND h.collection_id = ANY(%s)"
-        " AND (%s::text IS NULL OR i.name = %s) ORDER BY h.superseded_at DESC LIMIT 1",
-        (chunk_id, list(by_id), index, index),
+        " ORDER BY h.superseded_at DESC LIMIT 1",
+        (chunk_id, list(by_id)),
     )
     h = await cur.fetchone()
     if h is None:
@@ -516,7 +485,9 @@ async def _missing_chunk(
     return ReadingError(
         410,
         "superseded",
-        f"chunk {chunk_id} belongs to an earlier version of {h[1]}",
+        f"chunk {chunk_id} of {h[1]} was replaced when its index was rebuilt"
+        if h[2] == h[5]
+        else f"chunk {chunk_id} belongs to an earlier version of {h[1]}",
         collection=by_id[int(h[0])],
         doc_id=h[1],
         from_version=h[2],
@@ -550,7 +521,7 @@ async def list_documents(
     limit: int = 20,
     cursor: str | None = None,
 ) -> dict[str, Any]:
-    sc = await scope_mod.resolve(conn, who, collections, None, filters)
+    sc = await scope_mod.resolve(conn, who, collections, filters)
     profs = {t.collection_id: t.profile for t in sc.targets}
     if fields:
         _check_fields(fields, list(profs.values()))
@@ -642,15 +613,14 @@ async def list_collections(
             "SELECT count(*) FROM documents WHERE collection_id = %s", (coll.id,)
         )
         row = await cur.fetchone()
-        indexes = await index_store.listing(conn, coll.id)
+        index = await index_store.get(conn, coll.id)
         out.append(
             {
                 "name": name,
                 "description": coll.description,
                 "role": str(role),
                 "documents": int(row[0]) if row else 0,
-                "default_index": next((i.name for i in indexes if i.is_default), None),
-                "indexes": [{"name": i.name, "status": i.status} for i in indexes],
+                "index": index.summary(),
                 "fields": await _field_examples(conn, coll.id, profile),
                 "aliases": sorted(profile.get("aliases", {})),
                 "guidance": (profile.get("search") or {}).get("guidance"),

@@ -7,7 +7,7 @@ from typing import Any
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
-from helpers import Cli, h, make_collection, token_for
+from helpers import Cli, h, make_collection, rebuild, token_for
 from psycopg import sql
 
 from pg_retrieve import normalising
@@ -65,13 +65,8 @@ def test_an_index_stores_symbols_unstemmed(
     client: TestClient, root: str, db: psycopg.Connection
 ) -> None:
     make_collection(client, root, COLL)
-    r = client.post(
-        f"/collections/{COLL}/indexes",
-        json={"name": "phys", "normaliser": "physics", "lexicon": "physics@latest"},
-        headers=h(root),
-    )
-    assert r.status_code == 201, r.text
-    assert r.json()["lexicon"] == "physics@1"
+    got = rebuild(client, root, COLL, normaliser="physics", lexicon="physics@latest")
+    assert got["lexicon"] == "physics@1"
     docs: dict[str, str] = {}
     for i, group in enumerate(CASES["same"]):
         docs[f"sym{i}"] = f"# Note\n\nWe measured {group[0]} here.\n"
@@ -80,13 +75,13 @@ def test_an_index_stores_symbols_unstemmed(
         put = client.put(
             f"/collections/{COLL}/documents/{doc_id}", json={"text": text}, headers=h(root)
         )
-        assert put.json()["indexes"]["phys"] == "ready"
+        assert put.json()["state"] == "ready"
 
     def hits(token: str) -> set[str]:
         cur = db.execute(
-            "SELECT d.doc_id FROM chunks c JOIN indexes i ON i.id = c.index_id"
+            "SELECT d.doc_id FROM chunks c"
             " JOIN documents d ON d.id = c.document_id"
-            " WHERE i.name = 'phys' AND c.tsv @@ to_tsquery('simple', %s)",
+            " WHERE c.tsv @@ to_tsquery('simple', %s)",
             (token,),
         )
         return {r[0] for r in cur.fetchall()}
@@ -100,8 +95,9 @@ def test_an_index_stores_symbols_unstemmed(
                 assert f"decoy{i}" not in found, (spelling, token)
     # symbol tokens carry weight C, prose D; the stemmer left alphasx alone
     cur = db.execute(
-        "SELECT ts_filter(c.tsv, '{c}')::text FROM chunks c JOIN indexes i ON i.id = c.index_id"
-        " JOIN documents d ON d.id = c.document_id WHERE i.name = 'phys' AND d.doc_id = 'sym0'"
+        "SELECT ts_filter(c.tsv, '{c}')::text FROM chunks c"
+        " JOIN documents d ON d.id = c.document_id"
+        " WHERE d.doc_id = 'sym0'"
     )
     row = cur.fetchone()
     assert row is not None

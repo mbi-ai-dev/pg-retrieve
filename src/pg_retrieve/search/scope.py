@@ -1,4 +1,5 @@
-"""What a search covers: readable collections, their indexes, the filters (docs/spec.md 13.2)."""
+"""What a search covers: readable collections, each with its index, and the filters
+(docs/spec.md 13.2)."""
 
 from __future__ import annotations
 
@@ -11,7 +12,7 @@ from psycopg import AsyncConnection
 from pg_retrieve.auth import store as auth_store
 from pg_retrieve.auth.model import Caller, matches
 from pg_retrieve.documents.store import collection_profile
-from pg_retrieve.indexes.store import Index, IndexingError, by_id
+from pg_retrieve.indexes.store import Index, IndexingError
 from pg_retrieve.indexes.store import get as get_index
 from pg_retrieve.search.filters import FilterError, Predicate, compile_filters
 
@@ -45,7 +46,6 @@ async def resolve(
     conn: AsyncConnection[Any],
     caller: Caller,
     collections: Sequence[str] | None,
-    index: str | None,
     filters: Mapping[str, Any] | None,
 ) -> Scope:
     visible = await auth_store.visible_collections(conn, caller)
@@ -60,23 +60,13 @@ async def resolve(
         names = list(visible)
 
     targets: list[Target] = []
-    not_ready: list[str] = []
     for name in names:
         coll, _ = visible[name]
-        if index is None:
-            found_index = await _default(conn, coll.id)
-        else:
-            try:
-                found_index = await get_index(conn, coll.id, index)
-            except IndexingError:
-                not_ready.append(f"{name}: no index {index}")
-                continue
-        if found_index.status != "ready":
-            not_ready.append(f"{name}: index {found_index.name} is {found_index.status}")
+        try:
+            index = await get_index(conn, coll.id)
+        except IndexingError:  # the collection was deleted a moment ago
             continue
-        targets.append(Target(coll.id, name, found_index, await collection_profile(conn, coll.id)))
-    if not_ready:
-        raise ScopeError(422, "index_not_ready", "an index is not ready", problems=not_ready)
+        targets.append(Target(coll.id, name, index, await collection_profile(conn, coll.id)))
 
     declared: dict[str, str] = {}
     for t in targets:
@@ -91,14 +81,3 @@ async def resolve(
     except FilterError as exc:
         raise ScopeError(422, "invalid_filter", str(exc)) from exc
     return Scope(targets, predicate)
-
-
-async def _default(conn: AsyncConnection[Any], collection_id: int) -> Index:
-    cur = await conn.execute(
-        "SELECT default_index_id FROM collections WHERE id = %s", (collection_id,)
-    )
-    row = await cur.fetchone()
-    found = await by_id(conn, int(row[0])) if row and row[0] is not None else None
-    if found is None:
-        raise ScopeError(500, "no_default_index", "the collection has no default index")
-    return found

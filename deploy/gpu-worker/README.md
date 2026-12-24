@@ -65,12 +65,12 @@ fill". Throughput on real documents is still to be measured with a larger `fill`
 
    The log answers questions 1 and 2 above. Record what it says.
 
-4. **Run the compatibility check** against an index whose model the service calls
+4. **Run the compatibility check** against a collection whose model the service calls
    through the gateway:
 
    ```sh
    kubectl exec pgr-gpu-worker -c worker -- \
-     pg-retrieve embed-check <collection> <index> --json > check.json
+     pg-retrieve embed-check <collection> --json > check.json
    ```
 
    A pass means the gateway and this vLLM embed alike, which settles questions 3 and 4.
@@ -81,11 +81,13 @@ fill". Throughput on real documents is still to be measured with a larger `fill`
    - Query and document inputs failing differently point to a prompt the gateway adds
      on its own.
 
-5. **Fill a few documents** into a new index created with `fill: "none"` (`docs/spec.md`
-   3.5). It needs `admin` to create and `write` to fill.
+5. **Fill a few documents** of a collection whose index was rebuilt with this model and
+   `fill: "none"` (`POST /collections/<collection>/index:rebuild`, `docs/spec.md` 3.5).
+   Use a test collection: a rebuild removes the vectors it had. It needs `admin` to
+   rebuild and `write` to fill.
 
    ```sh
-   kubectl exec pgr-gpu-worker -c worker -- pg-retrieve fill <collection> <new-index> --limit 20
+   kubectl exec pgr-gpu-worker -c worker -- pg-retrieve fill <collection> --limit 20
    ```
 
    `fill` runs the check again first. Time this run to get the throughput.
