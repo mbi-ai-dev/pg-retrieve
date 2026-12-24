@@ -1,3 +1,9 @@
+## v0.4.1 (2026-12-24)
+
+### Perf
+
+- use the text index for a lexical search without a filter
+
 ## v0.4.0 (2026-12-24)
 
 ### BREAKING CHANGE
