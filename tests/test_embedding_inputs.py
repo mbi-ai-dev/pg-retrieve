@@ -65,6 +65,7 @@ class Recorder:
     fingerprint = "f"
     dimension = 3
     batch_size = 8
+    max_input_tokens = 2048
     document_prefix = GEMMA
     query_prefix = "task: search result | query: "
     available = True

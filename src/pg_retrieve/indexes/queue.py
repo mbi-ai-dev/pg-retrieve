@@ -19,6 +19,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from pg_retrieve.config import Config
 from pg_retrieve.embedding import Embedder, PermanentEmbeddingError
+from pg_retrieve.embedding.documents import embed_documents
 from pg_retrieve.embedding.inputs import embedding_input
 from pg_retrieve.indexes import fill
 from pg_retrieve.indexes.store import Index, by_id
@@ -93,24 +94,24 @@ async def process(pool: AsyncConnectionPool, embedders: Mapping[str, Embedder], 
             embedding_input(embedder.document_prefix, doc.title, hp, text, context)
             for _, hp, text in rows
         ]
-        vectors = await embedder.embed(texts)
-        if len(vectors) != len(rows) or any(len(v) != index.embed_dim for v in vectors):
+        embedded = await embed_documents(embedder, texts)
+        if any(len(e.vector) != index.embed_dim for e in embedded):
             raise PermanentEmbeddingError(
-                f"the model returned {len(vectors)} vectors for {len(rows)} inputs,"
-                f" or not of dimension {index.embed_dim}"
+                f"the model returned a vector that is not of dimension {index.embed_dim}"
             )
         async with pool.connection() as conn:
             current = await fill.lock_document(conn, doc.id, share=True)
             if current is None or current.version != doc.version:
                 return  # a newer write reset the row; the next claim builds it
-            async with conn.cursor() as cur:
-                await cur.executemany(
-                    sql.SQL(
-                        "INSERT INTO {} (chunk_row_id, embedding) VALUES (%s, %s::real[])"
-                        " ON CONFLICT DO NOTHING"
-                    ).format(index.vector_table),
-                    [(row_id, v) for (row_id, _, _), v in zip(rows, vectors, strict=True)],
-                )
+            await fill.insert_vectors(
+                conn,
+                index,
+                doc.id,
+                [
+                    (row_id, e.vector, e.truncated)
+                    for (row_id, _, _), e in zip(rows, embedded, strict=True)
+                ],
+            )
     async with pool.connection() as conn:
         current = await fill.lock_document(conn, doc.id, share=True)
         if current is None or current.version != doc.version:

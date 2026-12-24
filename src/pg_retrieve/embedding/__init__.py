@@ -12,7 +12,7 @@ from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Protocol
 
 from pg_retrieve.config import Config, read_secret
-from pg_retrieve.embedding.errors import EmbeddingError, PermanentEmbeddingError
+from pg_retrieve.embedding.errors import EmbeddingError, InputTooLongError, PermanentEmbeddingError
 
 if TYPE_CHECKING:
     from pg_retrieve.embedding.openai import Endpoint
@@ -22,6 +22,7 @@ class Embedder(Protocol):
     fingerprint: str
     dimension: int
     batch_size: int
+    max_input_tokens: int
     document_prefix: str
     query_prefix: str
     available: bool  # False after a failed start-up check (14.3)
@@ -82,6 +83,7 @@ async def close_endpoints(endpoints: Mapping[str, Endpoint]) -> None:
 __all__ = [
     "Embedder",
     "EmbeddingError",
+    "InputTooLongError",
     "PermanentEmbeddingError",
     "build",
     "close",

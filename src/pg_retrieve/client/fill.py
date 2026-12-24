@@ -22,6 +22,7 @@ from pg_retrieve.chunking import Chunk, ChunkerError, Document
 from pg_retrieve.client.http import Client, ClientError
 from pg_retrieve.config import EmbeddingModel, EndpointConfig
 from pg_retrieve.documents.parse import split_frontmatter
+from pg_retrieve.embedding.documents import Embedded, embed_documents
 from pg_retrieve.embedding.errors import EmbeddingError
 from pg_retrieve.embedding.inputs import embedding_input
 from pg_retrieve.embedding.openai import Endpoint, OpenAIEmbedder
@@ -33,6 +34,7 @@ TODO = ("pending", "lexical")
 class Report:
     filled: int = 0
     failed: int = 0
+    truncated: int = 0  # chunks embedded from a shortened input (12.8)
 
     @property
     def ok(self) -> bool:
@@ -151,7 +153,8 @@ def run(args: argparse.Namespace, client: Client | None = None) -> int:
         except ClientError as exc:
             print(f"pg-retrieve fill: {exc}", file=sys.stderr)
             return 1
-    print(f"{report.filled} filled, {report.failed} failed")
+    cut = f", {report.truncated} chunks truncated" if report.truncated else ""
+    print(f"{report.filled} filled, {report.failed} failed{cut}")
     return 0 if report.ok else 1
 
 
@@ -236,13 +239,15 @@ async def fill(
         async def one(doc_id: str) -> None:
             async with gate:
                 try:
-                    state = await fill_document(client, target, embedder, doc_id, batch)
+                    state, cut = await fill_document(client, target, embedder, doc_id, batch)
                 except (ClientError, EmbeddingError, ChunkerError) as exc:
                     report.failed += 1
                     print(f"failed {doc_id}: {exc}", file=out)
                 else:
                     report.filled += 1
-                    print(f"filled {doc_id} ({state})", file=out)
+                    report.truncated += cut
+                    note = f", {cut} truncated" if cut else ""
+                    print(f"filled {doc_id} ({state}{note})", file=out)
 
         await asyncio.gather(*(one(row["doc_id"]) for row in todo))
     finally:
@@ -274,14 +279,15 @@ async def _check_first(
 
 async def fill_document(
     client: Client, target: Target, embedder: OpenAIEmbedder, doc_id: str, batch: int
-) -> str:
-    """Chunk, embed and post one document; returns its state in the index afterwards."""
+) -> tuple[str, int]:
+    """Chunk, embed and post one document; returns its state in the index afterwards and
+    how many chunks were embedded from a shortened input."""
     doc = await asyncio.to_thread(client.get_document, target.collection, doc_id)
     text, title = doc["text"], doc["title"]
     chunks = chunking.get(target.chunker).chunk(
         Document(text, title, split_frontmatter(text).body_start), target.options
     )
-    vectors = await embed_chunks(embedder, target, title, chunks)
+    embedded = await embed_chunks(embedder, target, title, chunks)
     state = "pending"
     for i in range(0, max(len(chunks), 1), batch):  # an empty document posts one empty batch
         body = {
@@ -298,19 +304,21 @@ async def fill_document(
                     "part": c.part,
                     "heading_path": list(c.heading_path),
                     "text": c.text,
-                    "vector": v,
+                    "vector": e.vector,
+                    # only when true: a service before this field refuses it
+                    **({"truncated": True} if e.truncated else {}),
                 }
-                for c, v in zip(chunks[i : i + batch], vectors[i : i + batch], strict=True)
+                for c, e in zip(chunks[i : i + batch], embedded[i : i + batch], strict=True)
             ],
         }
         got = await asyncio.to_thread(client.post_chunks, target.collection, target.index, body)
         state = str(got["state"])
-    return state
+    return state, sum(e.truncated for e in embedded)
 
 
 async def embed_chunks(
     embedder: OpenAIEmbedder, target: Target, title: str, chunks: list[Chunk]
-) -> list[list[float]]:
+) -> list[Embedded]:
     """Vectors of the chunks in order, in batches of the model's `batch_size` (12.8)."""
     inputs = [
         embedding_input(
@@ -320,6 +328,6 @@ async def embed_chunks(
     ]
     size = target.model.batch_size
     parts = await asyncio.gather(
-        *(embedder.embed(inputs[i : i + size]) for i in range(0, len(inputs), size))
+        *(embed_documents(embedder, inputs[i : i + size]) for i in range(0, len(inputs), size))
     )
-    return [v for part in parts for v in part]
+    return [e for part in parts for e in part]

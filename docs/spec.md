@@ -2329,7 +2329,8 @@ on the collection, whatever the index's status (3.5). Body:
   "n_chunks": 42,
   "chunks": [{"seq": 0, "char_start": 0, "char_end": 3412, "part": "text",
               "heading_path": ["Introduction"], "text": "...",
-              "vector": [0.012, ...]}]     // optional
+              "vector": [0.012, ...],      // optional
+              "truncated": false}]         // optional: the vector is of a cut input (12.8)
 }
 ```
 
@@ -2404,8 +2405,7 @@ index with vectors made by a model server next to it, usually vLLM on a GPU host
   stdout. Exit 0 when all succeeded, 1 when any document failed, 2 for usage, settings
   or the checks above. Nothing is retried within a run; the next run picks up what is
   still `pending` or `lexical`.
-- **Not built yet:** the `semantic` chunker's `embed` callback (12.5.3), and counting
-  truncated chunks from the worker (12.8).
+- **Not built yet:** the `semantic` chunker's `embed` callback (12.5.3).
 
 ### 10.5 Synchronising a collection
 
@@ -2969,10 +2969,22 @@ What each leg adds:
   (default 1.8, the 1st percentile measured in 12.11), plus 32 tokens for the context
   line when `context_header` is on or the prefix holds `{title}`, fits the embedding model's `max_input_tokens`, and
   refuses the index otherwise. The default 3,600 characters need 2,000 tokens plus the
-  prefix and the context line, which fits EmbeddingGemma's 2,048 with a short prefix. Chunks the endpoint still truncates are counted in the index state
-  as warnings, never silently. An endpoint that reports only the total tokens of a
-  request, as the reference endpoint does (`docs/cern-infrastructure.md`), cannot show
-  truncation per chunk; the count then stays 0, and the creation check is the guard.
+  prefix and the context line, which fits EmbeddingGemma's 2,048 with a short prefix.
+  This is an estimate for prose: a dense number table or a poor scan can need more than
+  one token per character.
+- **Inputs over the limit** (decided 2026-12-24, after 71 of 3,277 DELPHI documents
+  failed because vLLM and the reference gateway refuse such an input with a 400). When
+  the endpoint refuses a request as too long, the input is found by halving the batch,
+  and cut at its end to 80% (and to at most two characters per token of the limit) until
+  it is accepted. Only the embedding input is cut: the stored text, the lexical data and
+  what is returned stay whole. The queue and the worker share the code, and the check of
+  14.3 sends both servers the input as cut. Servers have no common code for this error,
+  so it is recognised by the wording of vLLM, OpenAI, LiteLLM and llama-server; any other
+  400 stays a permanent failure (10.3). A query that is too long is refused as before.
+- **Counting.** Chunks embedded from a cut input are counted in the index state as
+  warnings (`truncated_chunks`), once per stored vector, never silently. An endpoint that
+  cuts by itself and reports only the total tokens of a request cannot show it per chunk;
+  those are not counted, and the creation check is the guard.
 
 ### 12.9 Determinism, tests and what is built
 

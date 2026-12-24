@@ -17,10 +17,17 @@ from opentelemetry import propagate, trace
 from opentelemetry.trace import Span, SpanKind, Status, StatusCode
 
 from pg_retrieve.config import EmbeddingModel, EndpointConfig
-from pg_retrieve.embedding.errors import EmbeddingError, PermanentEmbeddingError
+from pg_retrieve.embedding.errors import EmbeddingError, InputTooLongError, PermanentEmbeddingError
 
 CHECK_TEXT = "pg-retrieve start-up check"
 USER_AGENT = "pg-retrieve"
+TOO_LONG = (
+    "context length",  # vLLM's message
+    "context_length_exceeded",  # OpenAI's code
+    "contextwindowexceeded",  # LiteLLM's exception
+    "exceed_context_size",  # llama-server's type
+)
+"""How servers name an input over the model's limit; there is no common code."""
 
 
 class Endpoint:
@@ -89,6 +96,8 @@ class Endpoint:
             raise EmbeddingError(f"{self.name}: HTTP {r.status_code}")
         if r.status_code >= 400:
             # the request itself is wrong (unknown model, input too long): no retry helps
+            if r.status_code in (400, 413) and any(s in r.text.lower() for s in TOO_LONG):
+                raise InputTooLongError(f"{self.name}: HTTP {r.status_code}: {_brief(r)}")
             raise PermanentEmbeddingError(f"{self.name}: HTTP {r.status_code}: {_brief(r)}")
         try:
             return r.json()
@@ -117,6 +126,7 @@ class OpenAIEmbedder:
         self.fingerprint = spec.fingerprint
         self.dimension = spec.dimension
         self.batch_size = spec.batch_size
+        self.max_input_tokens = spec.max_input_tokens
         self.document_prefix = spec.document_prefix
         self.query_prefix = spec.query_prefix
         self.available = True

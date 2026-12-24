@@ -9,3 +9,7 @@ class EmbeddingError(RuntimeError):
 
 class PermanentEmbeddingError(EmbeddingError):
     """The request or the model's output is unusable: no retry helps (10.3)."""
+
+
+class InputTooLongError(PermanentEmbeddingError):
+    """An input has more tokens than the model takes; a shorter one may pass (12.8)."""

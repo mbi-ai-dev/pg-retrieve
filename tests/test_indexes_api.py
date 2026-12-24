@@ -13,7 +13,7 @@ from psycopg import sql
 
 from pg_retrieve.client import content_hash, payload_hash
 from pg_retrieve.config import EmbeddingModel
-from pg_retrieve.embedding import EmbeddingError
+from pg_retrieve.embedding import EmbeddingError, InputTooLongError
 from pg_retrieve.indexes import queue
 from pg_retrieve.indexes.fill import chunk_id
 
@@ -72,6 +72,7 @@ class FakeEmbedder:
         self.fingerprint = spec.fingerprint
         self.dimension = 4
         self.batch_size = 2
+        self.max_input_tokens = 100_000
         self.document_prefix = "doc: "
         self.query_prefix = "query: "
         self.available = True
@@ -81,6 +82,8 @@ class FakeEmbedder:
     async def embed(self, texts: Sequence[str]) -> list[list[float]]:
         if self.fail:
             raise EmbeddingError("the endpoint is down")
+        if any(len(t) > self.max_input_tokens for t in texts):  # one token per character
+            raise InputTooLongError("too long")
         self.inputs += texts
         return [[1.0, float(len(t)), 0.0, 0.5] for t in texts]
 
@@ -140,14 +143,14 @@ def drain(client: TestClient) -> int:
 
 def state(db: psycopg.Connection, index: str, doc_id: str) -> dict[str, Any]:
     cur = db.execute(
-        "SELECT s.state, s.version, s.n_chunks, s.queued, s.attempts, s.error"
+        "SELECT s.state, s.version, s.n_chunks, s.queued, s.attempts, s.error, s.truncated"
         " FROM document_index_state s JOIN indexes i ON i.id = s.index_id"
         " JOIN documents d ON d.id = s.document_id WHERE i.name = %s AND d.doc_id = %s",
         (index, doc_id),
     )
     row = cur.fetchone()
     assert row is not None
-    keys = ("state", "version", "n_chunks", "queued", "attempts", "error")
+    keys = ("state", "version", "n_chunks", "queued", "attempts", "error", "truncated")
     return dict(zip(keys, row, strict=True))
 
 
@@ -333,6 +336,26 @@ def test_server_fill_of_a_new_index_embeds_through_the_queue(
     assert got["queued"] == 0
 
 
+def test_a_too_long_chunk_is_embedded_shortened(
+    client: TestClient, writer: str, root: str, fake: FakeEmbedder, db: psycopg.Connection
+) -> None:
+    fake.max_input_tokens = 1500
+    put(client, writer, "rb")
+    put(client, writer, "small", SMALL)
+    new_index(client, root, "emb", embedding="fake")
+    drain(client)
+    st = state(db, "emb", "rb")
+    assert (st["state"], st["error"]) == ("ready", None)
+    rows = chunks(db, "emb", "rb")
+    long = [r for r in rows if r["char_end"] - r["char_start"] > 1500]
+    assert long  # stored whole, for the lexical leg and for reading
+    assert st["truncated"] == len(long)
+    assert state(db, "emb", "small")["truncated"] == 0
+    assert all(len(i) <= 1500 for i in fake.inputs)
+    got = client.get(f"{BASE}/indexes/emb", headers=h(root)).json()
+    assert got["truncated_chunks"] == len(long)
+
+
 def test_a_write_is_lexical_until_embedded(
     client: TestClient, writer: str, root: str, db: psycopg.Connection
 ) -> None:
@@ -468,6 +491,8 @@ def test_worker_batches(client: TestClient, writer: str, root: str, db: psycopg.
         ).status_code
         == 422
     )
+    r = batch(client, writer, "loc", **common, chunks=[{**chunk, "seq": 1, "truncated": True}])
+    assert r.status_code == 422  # truncated without a vector
     # a resend is idempotent; the second chunk completes the document
     r = batch(
         client,
@@ -475,11 +500,12 @@ def test_worker_batches(client: TestClient, writer: str, root: str, db: psycopg.
         "loc",
         **common,
         chunks=[
-            {**chunk, "vector": [1, 0, 0]},
-            {**chunk, "seq": 1, "vector": [0, 1, 0]},
+            {**chunk, "vector": [1, 0, 0], "truncated": True},  # not stored, so not counted
+            {**chunk, "seq": 1, "vector": [0, 1, 0], "truncated": True},
         ],
     )
     assert r.json()["state"] == "ready"
+    assert state(db, "loc", "s")["truncated"] == 1
     assert len(chunks(db, "loc", "s")) == 2
 
 

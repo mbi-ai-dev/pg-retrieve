@@ -59,6 +59,7 @@ class Gateway:
         self.fingerprint = spec.fingerprint
         self.dimension = DIM
         self.batch_size = 4
+        self.max_input_tokens = spec.max_input_tokens
         self.document_prefix = spec.document_prefix
         self.query_prefix = spec.query_prefix
         self.available = True
@@ -77,11 +78,15 @@ class Local:
 
     def __init__(self, alter: Callable[[str], str] = lambda t: t) -> None:
         self.alter = alter
+        self.limit = 100_000  # characters per input
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/models"):
             return httpx.Response(200, json={"data": [{"id": "gemma-on-gateway"}]})
         texts = json.loads(request.content)["input"]
+        if any(len(t) > self.limit for t in texts):
+            message = "This model's maximum context length is 2048 tokens."
+            return httpx.Response(400, json={"error": {"message": message}})
         data = [{"index": i, "embedding": vec(self.alter(t))} for i, t in enumerate(texts)]
         return httpx.Response(200, json={"data": data})
 
@@ -176,6 +181,24 @@ def test_same_server_behaviour_passes(client: TestClient, writer: Client, root: 
         "gemma",
         "gemma-on-gateway",
     )
+
+
+def test_a_too_long_sample_goes_to_both_servers_as_cut(
+    client: TestClient, writer: Client, root: str, gateway: Gateway
+) -> None:
+    text = "---\ntitle: Long\n---\n# L\n\n" + "0.193 0.014 " * 250 + "\n"
+    r = client.put(f"{BASE}/documents/long", json={"text": text}, headers=writer._http.headers)
+    assert r.status_code == 200, r.text
+    new_index(client, root, "g", embedding="gemma", fill="none")
+    target = target_of(writer, COLL, "g", None)
+    local = Local()
+    local.limit = 1500
+    result = asyncio.run(check(writer, target, local_embedder(target, local)))
+    assert result.passed
+    assert result.documents["min"] == pytest.approx(1.0)
+    cut = [i for i in gateway.inputs if i.startswith("title: Long | text: ")]
+    assert len(cut) == 1
+    assert 1200 <= len(cut[0]) <= 1500
 
 
 def test_a_server_side_prefix_fails(
