@@ -1,3 +1,25 @@
+## v0.4.0 (2026-12-24)
+
+### BREAKING CHANGE
+
+- every endpoint but /health, /ready and the MCP endpoint is now
+under /v1. The Python client and the commands add it themselves:
+PG_RETRIEVE_URL stays the service's address, without the version. For
+`pg-retrieve mcp` only its scheme and host count, and --path is the full path.
+- /ui/me and /ui/config are gone, and so are the issuer settings
+ui_client_id and ui_scopes. A configuration that still has them is refused.
+- the routes under /collections/{c}/indexes, the default-index
+route, the `index` parameter of search and reading, and the index argument of
+`fill` and `embed-check` are gone. Migration 0002 refuses a database with more
+than one index in a collection: delete the extra ones with 0.3 first.
+
+### Feat
+
+- store a document without a derived alias that another one holds
+- serve the HTTP API under /v1, after an optional prefix
+- remove the /ui/me page
+- one index per collection, changed by index:rebuild
+
 ## v0.3.1 (2026-12-24)
 
 ### Fix
