@@ -3281,6 +3281,14 @@ One ranked list per lexical query and index.
   the same candidates, in one statement with the collection, version and filter
   predicates. `pg_textsearch` storage: the extension's own operator and score, with the
   same predicates.
+- **Query shape.** Without a filter, the matching chunks are first collected through the
+  GIN index (6.3), in a materialised subquery with sequential scans disabled for the
+  leg's transaction, and then joined with the served versions. As one plain join,
+  PostgreSQL 17 expects one row and reads the tsvector of every chunk of the index
+  instead. Measured 2026-12-24 on the DELPHI theses (38,903 chunks), warm cache:
+  210 to 40 ms, 339 to 205 ms, 313 to 222 ms and, for a long query of common words, 601 to
+  530 ms, where the ranking itself takes the time. With a filter the plain join stays: it
+  starts from the documents the filter leaves and took 2 to 63 ms, against 31 to 162 ms.
 - Each list holds the top `search.lex_k` chunks (default 50).
 - The lexical score is reported with the name of the ranker that produced it. Scores of
   different indexes are not comparable and are never compared; fusion uses ranks only.
