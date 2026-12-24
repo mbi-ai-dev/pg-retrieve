@@ -343,3 +343,62 @@ def test_valid_options_keep_their_version() -> None:
     }
     as_list = {**same, "abbreviations": ["e.g.", "i.e."]}
     assert chunker_version("markdown", same) == chunker_version("markdown", as_list)
+
+
+# chunks over max_chars (version 3) ------------------------------------------------------
+
+
+def _padded(cells: list[str], width: int) -> str:
+    return "|" + "|".join(f" {c:<{width}} " for c in cells) + "|\n"
+
+
+@pytest.mark.parametrize("strategy", STRATEGIES)
+def test_table_padding_is_not_indexed(strategy: str) -> None:
+    width = 500  # each line alone is longer than max_chars
+    rows = "".join(_padded([f"r{i}", f"{i}.5"], width) for i in range(60))
+    delim = f"|{'-' * (width + 2)}|{'-' * (width + 2)}|\n"
+    text = f"{PARA}\n{_padded(['name', 'value'], width)}{delim}{rows}\n{PARA}"
+    tables = [c for c in inline(text, strategy) if c.part == "table"]
+    assert 1 < len(tables) < 5
+    for t in tables:
+        assert len(t.text) <= SMALL["max_chars"]
+        assert t.text.startswith("| name | value |\n|---|---|\n| r")
+    assert all(any(f"| r{i} | {i}.5 |" in t.text for t in tables) for i in range(60))
+    first = tables[0]
+    assert text[first.char_start : first.char_end].startswith("| r0 ")  # spans: stored text
+
+
+def test_a_header_too_wide_to_repeat_is_split() -> None:
+    header = "| " + " ".join(f"word{i}" for i in range(300)) + " | b |\n"
+    text = f"{PARA}\n{header}|---|---|\n| last | 1.5 |\n\n{PARA}"
+    tables = [c for c in inline(text) if c.part == "table"]
+    assert len(tables) > 1
+    assert all(len(t.text) <= SMALL["max_chars"] for t in tables)
+    joined = " ".join(t.text for t in tables).split()
+    assert [w for w in joined if w.startswith("word")] == [f"word{i}" for i in range(300)]
+    assert "| last | 1.5 |" in tables[-1].text
+
+
+def test_a_long_opening_line_is_not_repeated() -> None:
+    text = f"{PARA}\n$$ {'a + ' * 100}\n" + "b + c\n" * 300 + f"$$\n\n{PARA}"
+    chunks = inline(text)
+    assert all(len(c.text) <= SMALL["max_chars"] for c in chunks)
+    assert sum("a + a" in c.text for c in chunks) == 1
+    assert sum(c.text.startswith("$$\nb + c") for c in chunks) >= 2
+
+
+@pytest.mark.parametrize("before", ["## A heading that takes some room here", "Short text."])
+def test_text_before_a_nearly_full_block(before: str) -> None:
+    code = "```\n" + "x = 1\n" * 131 + "```\n"  # fits max_chars alone, not with the text
+    assert len(code) < SMALL["max_chars"] < len(code) + len(before)
+    for strategy in STRATEGIES:
+        chunks = inline(f"# T\n\n{PARA}\n{before}\n\n{code}\n{PARA}", strategy)
+        assert all(len(c.text) <= SMALL["max_chars"] for c in chunks)
+        assert not any(c.text.strip() == before and before[0] == "#" for c in chunks)
+        assert sum(c.text.count("x = 1") for c in chunks) == 131
+
+
+def test_long_text_over_an_underline_is_no_heading() -> None:
+    text = f"{'garbled scan ' * 100}\n==\n\nAfter.\n"
+    assert [b.kind for b in scan(text, 0)] == ["paragraph", "paragraph"]
+    assert scan("Title\n===\nText.\n", 0)[0].title == "Title"
