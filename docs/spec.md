@@ -1764,7 +1764,9 @@ Not yet specified, and needed before pg-retrieve-wiki can be built (8.8).
 
 Besides pg-retrieve-wiki (8.1 to 8.5), more kinds of package build on the core:
 
-- **`pg-retrieve-agent`** (planned): the general agent loop. It holds the tools (over the
+- **`pg-retrieve-agent`** (scaffolded 2026-12-24, with a draft specification of its own,
+  `docs/spec.md` in that repository, which is authoritative for the agent; what follows
+  is a summary): the general agent loop. It holds the tools (over the
   core's MCP and HTTP interfaces), deterministic context clearing with stubs and
   pinning, conversation state, and an output guard that limits verbatim quotation of
   restricted sources by the `rights` of each hit. Each agent configuration appears as a
@@ -1787,10 +1789,8 @@ Besides pg-retrieve-wiki (8.1 to 8.5), more kinds of package build on the core:
 
   The agent therefore owns the context: thinning it, pinning, and which MCP servers and
   tools the model sees. The guard and the access checks apply whichever client is used.
-  Which parts of the Responses API third-party clients support is to be checked before
-  the agent is specified in detail. Candidate framework for the loop: PydanticAI
-  (explicit message history, so thinning stays deterministic; MCP servers as toolsets;
-  OpenAI-compatible model endpoints), to be confirmed in the agent's own spec. The core
+  Which parts of the Responses API third-party clients support is still to be checked.
+  Framework for the loop: PydanticAI (decided 2026-12-24 in the agent's spec). The core
   uses no RAG framework: its value is the SQL of sections 6 and 13, which such
   frameworks do not provide. Everything corpus-specific
   (collection descriptions, system prompt, guard policy) is configuration from a
