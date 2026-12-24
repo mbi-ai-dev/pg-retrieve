@@ -3173,7 +3173,7 @@ Italian and Spanish.
   widest cell. Up to version 2 the padding was indexed and the header repeated with it:
   65% of the text of the DELPHI table chunks was padding, and 767 table and 58 text chunks
   were longer than `max_chars`, up to 16,011 characters. On 170 DELPHI documents, among
-  them all with such chunks, version 3 gives 21% fewer chunks (table chunks 898 instead of
+  them all with such chunks, version 3 gives 22% fewer chunks (table chunks 897 instead of
   2,799), none over `max_chars`, and every word of the old index text is still there.
 - **Golden tests** run each fixture with both strategies at small sizes
   (`target_chars` 600, `max_chars` 800, `min_chars` 100, `table_inline_max` 300) and
