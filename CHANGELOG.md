@@ -1,3 +1,9 @@
+## v0.4.2 (2026-12-24)
+
+### Fix
+
+- keep every chunk within max_chars and drop table padding
+
 ## v0.4.1 (2026-12-24)
 
 ### Perf
