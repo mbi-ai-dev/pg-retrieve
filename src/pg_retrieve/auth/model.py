@@ -118,6 +118,7 @@ class Caller:
     memberships: tuple[Membership, ...] = ()
     issuer: str | None = None  # the OIDC issuer of the principal, for group lookups
     username: str | None = None  # the user name those lookups use (1.12)
+    full_text: bool = False  # the token may read restricted text in full (1.13)
 
     @property
     def restricted(self) -> bool:

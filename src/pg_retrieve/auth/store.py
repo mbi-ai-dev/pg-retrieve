@@ -80,7 +80,8 @@ async def authenticate(
         return None
     cur = await conn.execute(
         "SELECT t.id, t.label, t.role_ceiling, t.collection_pattern, t.last_used_at,"
-        "       p.id, p.subject, p.issuer, p.signed_in_at, p.username"
+        "       p.id, p.subject, p.issuer, p.signed_in_at, p.username,"
+        "       t.full_text"
         "  FROM tokens t JOIN principals p ON p.id = t.principal_id"
         " WHERE t.hash = %s AND t.revoked_at IS NULL AND NOT p.disabled"
         "   AND (t.expires_at IS NULL OR t.expires_at > now())",
@@ -89,9 +90,10 @@ async def authenticate(
     row = await cur.fetchone()
     if row is None:
         return None
-    token_id, label, ceiling, pattern, last_used, principal_id, subject, issuer, signed_in, user = (
-        row
-    )
+    (
+        token_id, label, ceiling, pattern, last_used,
+        principal_id, subject, issuer, signed_in, user, full_text,
+    ) = row  # fmt: skip
     now = datetime.now(UTC)
     if last_used is None or now - last_used > LAST_USED_RESOLUTION:
         await conn.execute("UPDATE tokens SET last_used_at = now() WHERE id = %s", (token_id,))
@@ -101,8 +103,9 @@ async def authenticate(
     if cfg is not None and fresh:  # claim groups of the last sign-in (1.4)
         found += await stored_claim_groups(conn, principal_id, cfg)
     return _caller(
-        auth, principal_id, subject, found, token_id, label, ceiling, pattern, issuer, user
-    )
+        auth, principal_id, subject, found, token_id, label, ceiling, pattern, issuer, user,
+        full_text=bool(full_text),
+    )  # fmt: skip
 
 
 def _caller(
@@ -116,6 +119,8 @@ def _caller(
     pattern: str | None = None,
     issuer: str | None = None,
     username: str | None = None,
+    *,
+    full_text: bool = False,
 ) -> Caller:
     groups = frozenset(m.name for m in found)
     return Caller(
@@ -130,6 +135,7 @@ def _caller(
         memberships=tuple(sorted(found, key=lambda m: (m.name, m.source))),
         issuer=issuer,
         username=username,
+        full_text=full_text,
     )
 
 
@@ -347,7 +353,9 @@ async def create_token(
     expires_in_days: int | None = None,
     role_ceiling: Role | None = None,
     collection_pattern: str | None = None,
+    full_text: bool = False,
 ) -> NewToken:
+    """A new token. `full_text` (1.13) is for service administrators; the caller checks."""
     days = auth.token_default_days if expires_in_days is None else expires_in_days
     if not 1 <= days <= auth.token_max_days:
         raise AuthError(f"expiry must be between 1 and {auth.token_max_days} days")
@@ -355,7 +363,7 @@ async def create_token(
     expires = datetime.now(UTC) + timedelta(days=days)
     cur = await conn.execute(
         "INSERT INTO tokens (principal_id, hash, label, expires_at, role_ceiling,"
-        " collection_pattern) VALUES (%s, %s, %s, %s, %s, %s) RETURNING id",
+        " collection_pattern, full_text) VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id",
         (
             principal,
             token_hash(token),
@@ -363,6 +371,7 @@ async def create_token(
             expires,
             str(role_ceiling) if role_ceiling else None,
             collection_pattern,
+            full_text,
         ),
     )
     row = await cur.fetchone()
@@ -374,10 +383,15 @@ async def list_tokens(conn: AsyncConnection[Any], principal: int) -> list[dict[s
     async with conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(
             "SELECT id, label, created_at, expires_at, last_used_at, role_ceiling,"
-            " collection_pattern, revoked_at FROM tokens WHERE principal_id = %s ORDER BY id",
+            " collection_pattern, revoked_at, full_text FROM tokens"
+            " WHERE principal_id = %s ORDER BY id",
             (principal,),
         )
-        return list(await cur.fetchall())
+        rows = list(await cur.fetchall())
+    for r in rows:  # named only on the tokens that carry it (1.13)
+        if not r["full_text"]:
+            del r["full_text"]
+    return rows
 
 
 async def revoke_token(conn: AsyncConnection[Any], principal: int, token_id: int) -> bool:

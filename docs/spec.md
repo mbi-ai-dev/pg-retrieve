@@ -532,6 +532,10 @@ base DNs and the in-chain rule were checked on 2026-12-05.
 
 ### 1.13 Restricted text (decided 2026-12-20)
 
+> **Not built yet** (2026-12-25): only the `full_text` token property exists, and it has
+> no effect. Until the rest is built, every reader of a collection gets the full text of
+> its documents, and neither the setting nor the header exists.
+
 Some deployments index documents whose text they may mine and quote briefly but not
 hand out in full, such as publisher versions of papers. Every document is indexed and
 searched; what a caller receives of its text depends on the caller. The core knows no
@@ -551,13 +555,16 @@ and a token property.
     clients and `fill` read the stored documents (10.4) and writers know what they
     wrote.
 
-  A JWT from an issuer never carries `full_text`; neither do personal tokens. Readers
-  without either get the limited form.
+  A JWT from an issuer never carries `full_text`; neither do personal tokens, except one
+  a service administrator explicitly asks for (below). Readers without either get the
+  limited form.
 - **The `full_text` property.** A boolean on a token, set at creation and never
   changed. Only a service administrator creates such a token, with the CLI (`pg-retrieve
   auth token create <principal> --full-text`) or `POST /me/tokens` from an unrestricted
   token; any other request for it is 403. It adds no collection: the token still reads
-  only what its principal may read.
+  only what its principal may read. The new token may itself have a role ceiling and a
+  pattern. `/me` and `/me/tokens` show `full_text: true` on the tokens that carry it and
+  nothing on the others, and the audit entry of the creation records it.
 - **On behalf of a user.** An agent such as pg-retrieve-agent passes the user's bearer
   token on (8.6), so the user's collection rights apply. To read restricted text in
   full for that user it adds its own `full_text` token in the header
