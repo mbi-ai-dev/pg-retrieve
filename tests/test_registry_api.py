@@ -136,18 +136,60 @@ def test_profile_change_rederives(client: TestClient, admin_of_coll: str) -> Non
     clash = {"aliases": {"group": {"from": "group"}}}
     client.post(f"{base}/profiles/inst", json=clash, headers=h(tok))
     r = client.patch(base, json={"profile": "inst@1"}, headers=h(tok))
-    assert r.status_code == 422
-    assert r.json()["detail"]["problems"] == ["alias group:cms would be held by a and b"]
-    assert client.get(base, headers=h(tok)).json()["profile"] == "generic@1"
+    assert r.status_code == 200, r.text
+    assert r.json()["warnings"] == ["b: alias group:cms is held by a; stored without it"]
+    assert client.get(f"{base}/documents/a", headers=h(tok)).json()["aliases"] == [
+        "group:cms",
+        "x:1",
+    ]
 
     good = {"fields": {"year": {"type": "int"}, "group": {"type": "keyword"}}}
     client.post(f"{base}/profiles/inst", json=good, headers=h(tok))
     r = client.patch(base, json={"profile": "inst@latest", "description": "papers"}, headers=h(tok))
     assert r.status_code == 200
+    assert r.json()["warnings"] == []
     assert (r.json()["profile"], r.json()["description"]) == ("inst@2", "papers")
     doc = client.get(f"{base}/documents/a", headers=h(tok)).json()
     assert doc["fields"] == {"year": 2001, "group": "cms"}
     assert doc["aliases"] == ["x:1"]  # the payload's alias survives
+
+
+def test_profile_change_with_alias_conflicts(client: TestClient, admin_of_coll: str) -> None:
+    tok, base = admin_of_coll, f"/collections/{COLL}"
+
+    def profile(name: str, body: dict[str, Any]) -> Any:
+        client.post(f"{base}/profiles/{name}", json=body, headers=h(tok))
+        return client.patch(base, json={"profile": f"{name}@latest"}, headers=h(tok))
+
+    def aliases(doc_id: str) -> list[str]:
+        doc = client.get(f"{base}/documents/{doc_id}", headers=h(tok)).json()
+        return list(doc["aliases"])
+
+    assert profile("one", {"aliases": {"g": {"from": "g"}}}).status_code == 200
+    put(client, tok, "c", "---\ng: X\n---\n# C\n")
+    put(client, tok, "a", "---\ng: X\nk: 1\n---\n# A\n")
+    put(client, tok, "b", "---\nk: 1\n---\n# B\n", aliases=["k:1"])
+    both = {"aliases": {"g": {"from": "g", "normalise": ["lower"]}, "k": {"from": "k"}}}
+    r = profile("two", both)
+    # nobody holds g:x yet, so the first gets it; k:1 stays with the one that was given it
+    assert r.json()["warnings"] == [
+        "c: alias g:x is held by a; stored without it",
+        "a: alias k:1 is held by b; stored without it",
+    ]
+    assert (aliases("a"), aliases("b"), aliases("c")) == (["g:x"], ["k:1"], [])
+    # who holds an alias already keeps it, whatever its place in the order
+    assert client.delete(f"{base}/documents/a", headers=h(tok)).status_code == 204
+    put(client, tok, "a", "---\ng: X\n---\n# A\n")
+    assert profile("two", {**both, "fields": {"k": {"type": "int"}}}).json()["warnings"] == [
+        "a: alias g:x is held by c; stored without it"
+    ]
+    # two documents given what becomes one alias: refused, and nothing changes
+    put(client, tok, "d", "# D\n", aliases=["q:Y"])
+    put(client, tok, "e", "# E\n", aliases=["q:y"])
+    r = profile("two", {"aliases": {"q": {"from": "q", "normalise": ["lower"]}}})
+    assert r.status_code == 422
+    assert r.json()["detail"]["problems"] == ["alias q:y would be held by d and e"]
+    assert (aliases("c"), aliases("d"), aliases("e")) == (["g:x"], ["q:Y"], ["q:y"])
 
 
 def test_collection_profile_wins_over_service(client: TestClient, admin_of_coll: str) -> None:

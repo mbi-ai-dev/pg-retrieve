@@ -118,13 +118,14 @@ def test_ingest_runs(client: TestClient, writer: Client, tmp_path: Path) -> None
             "sub/two.md": "# Two\n",
             "paged.md": paged,
             "bad.md": "A\n<!-- page: x -->\n",
-            "four.md": "# Four\n",
+            "four.md": "---\n- a list\n---\n# Four\n",
         },
     )
     log = io.StringIO()
     report = ingest(writer, COLL, tmp_path, log=log)
     assert (report.uploaded, report.unchanged, report.failed) == (4, 0, 1)
     assert "failed bad.md: line 2" in log.getvalue()
+    assert "warning four: " in log.getvalue()  # its frontmatter is not a mapping
 
     doc = client.get(f"/collections/{COLL}/documents/paged", headers=writer._http.headers)
     body = doc.json()

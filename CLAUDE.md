@@ -317,8 +317,6 @@ Verified facts go to `docs/cern-infrastructure.md`; decisions go to `docs/spec.m
   the backup recipe in the manual, and before a database is upgraded, deleting its extra
   indexes with the old version.
 - **`/info`.** The index settings per readable collection (spec 11.6) are not reported yet.
-- **Alias conflicts.** Decided 2026-12-23 (spec 7.4), not built: a conflict of an alias
-  derived from metadata is a warning, and the document is stored without it.
 - **Embedding model.** Candidates: `embeddinggemma-300m` on the gateway (multilingual,
   dimension measured, see `docs/cern-infrastructure.md`) and Qwen3-Embedding run by us on
   a T4 at ml.cern.ch.

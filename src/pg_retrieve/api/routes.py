@@ -269,6 +269,7 @@ async def change_collection(
     """Description and profile; a profile change re-derives every document (7.2)."""
     coll, role = await require(svc, conn, who, name, Role.ADMIN, "collection.change")
     detail: dict[str, Any] = {}
+    warnings: list[str] = []
     if body.description is not None:
         await conn.execute(
             "UPDATE collections SET description = %s WHERE id = %s", (body.description, coll.id)
@@ -280,7 +281,7 @@ async def change_collection(
         except registry.RegistryError as exc:
             raise registry_error(exc) from exc
         assert profile.body is not None
-        problems = await documents_store.rederive(conn, coll.id, profile.body)
+        problems, warnings = await documents_store.rederive(conn, coll.id, profile.body)
         if problems:
             raise ApiError(
                 422, "invalid_profile", "documents do not fit the profile", {"problems": problems}
@@ -293,7 +294,7 @@ async def change_collection(
         conn, who.principal_id, "collection.change", "ok", collection=name, detail=detail
     )
     visible = await store.visible_collections(conn, who)
-    return _collection_out(visible[name][0], role)
+    return {**_collection_out(visible[name][0], role), "warnings": warnings}
 
 
 @router.delete("/collections/{name:path}", status_code=204)
