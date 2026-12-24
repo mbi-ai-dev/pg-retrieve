@@ -245,9 +245,8 @@ The core comes first: v1 needs it implemented before anything else can be tested
   disposable PostgreSQL 17 + pgvector in podman and prints it (works with lxplus's
   rootless podman). Never point it at DBOD: the shell's `PG*` variables usually do, which
   is why tests ignore them. Without `PGR_TEST_DSN` database tests are skipped.
-- Schema: until the first release there is no data to keep, so `0001_core.sql` is edited
-  in place and databases are recreated. After it, changes are new numbered files and
-  applied files are never edited (spec 9.4). `pg-retrieve migrate [--check]`.
+- Schema: changes are new numbered files; applied files, `0001_core.sql` included, are
+  never edited (spec 9.4). `pg-retrieve migrate [--check]`.
 - Releases: `scripts/release.sh [--dry-run] [patch|minor|major|<version>]` on a clean,
   pushed `main`. `cz bump` updates every version location (`pyproject.toml`, `uv.lock`
   and the `version_files` list in `[tool.commitizen]`; add new places there), writes
@@ -319,10 +318,10 @@ Verified facts go to `docs/cern-infrastructure.md`; decisions go to `docs/spec.m
   in the same release as the next item, as does removing the `/ui/me` page (`api/ui.py`,
   `ui/`, `ui_client_id`, `ui_scopes`, its tests; spec 1.11). AMALDI's path layout is in
   `docs/amaldi-agent-design-notes.md` section 5.
-- **One index per collection.** Spec section 3 was changed on 2026-12-23; the code up to
-  v0.3.0 still has named indexes. Left: migration, `index:rebuild`, the `/index` routes,
-  dropping the `index` parameter and the index argument of `fill` and `embed-check`,
-  `deploy/gpu-worker/README.md`, and the backup recipe in the manual.
+- **One index per collection.** Built for v0.4.0 (spec section 3, migration `0002`). Left:
+  the backup recipe in the manual, and before a database is upgraded, deleting its extra
+  indexes with the old version.
+- **`/info`.** The index settings per readable collection (spec 11.6) are not reported yet.
 - **Alias conflicts.** Decided 2026-12-23 (spec 7.4), not built: a conflict of an alias
   derived from metadata is a warning, and the document is stored without it.
 - **Embedding model.** Candidates: `embeddinggemma-300m` on the gateway (multilingual,

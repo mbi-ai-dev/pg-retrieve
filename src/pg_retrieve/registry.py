@@ -297,7 +297,8 @@ async def delete(
     if entry is None:
         raise RegistryError(404, "not_found", f"{kind[:-1]} not found")
     user = (
-        "SELECT name FROM indexes WHERE lexicon_id = %s"
+        "SELECT c.name FROM indexes i JOIN collections c ON c.id = i.collection_id"
+        " WHERE i.lexicon_id = %s ORDER BY c.name"
         if kind == "lexicons"
         else "SELECT name FROM collections WHERE profile_id = %s"
     )

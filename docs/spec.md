@@ -902,14 +902,15 @@ depends on them. Body, all fields optional:
   as `null` become `null`. All of them are resolved again as in 3.3 against the current
   code and configuration, except that an omitted lexicon keeps its exact version. An
   empty body therefore brings an index up to date after a chunker upgrade or a changed
-  model entry. When nothing differs, the call does nothing and returns
+  model entry. `chunker_options` replaces the whole set: options it does not name get the
+  chunker's defaults, as they all do when another chunker is named without options. When nothing differs, the call does nothing and returns
   `"changed": false`.
 - **Only what the change invalidates is removed**, in one transaction with the new
   settings, and the queue (10.3) fills in what is missing:
 
   | Changed | Removed | Search meanwhile |
   |---|---|---|
-  | embedding only | vectors | lexical search unaffected; the vector leg finds a document again when it is `ready` |
+  | embedding only | vectors | lexical search unaffected; the vector leg finds a document again as its vectors arrive |
   | normaliser, lexicon or lexical backend only | lexical data, BM25 statistics | vector search unaffected; the lexical leg finds a document again when its lexical data is rebuilt |
   | chunker or its options | chunks, vectors and lexical data; served chunk ids go to `chunk_history` | a document is found again as it is processed |
 
@@ -925,7 +926,10 @@ depends on them. Body, all fields optional:
 - **Never mixed.** Vectors of two fingerprints cannot meet: the old ones are gone before
   the first new one is stored, a batch with the old fingerprint or chunker version is
   rejected (10.4), and queue work claimed before the rebuild is discarded when it
-  finishes.
+  finishes. The index row counts its rebuilds (`revision`): queue work and searches compare
+  it with the one they began with, so a query vector of the old model is not compared with
+  new vectors either; that search reports no vector hits and says why. Writers take a
+  shared lock on the row, always after the document's, and the rebuild an exclusive one.
 - **Search is degraded until the rebuild completes**, as the table says, and there is no
   way back except another rebuild or a backup. The response says how many documents are
   affected; `GET /collections/{c}/index` shows the progress. When a gap is not
@@ -1000,7 +1004,7 @@ collection with a sample of the documents is often enough, and needs no second i
   `collections.default_index_id` and makes `indexes.collection_id` unique. It stops with
   the names of the collections that have more than one index, instead of choosing one:
   the administrator deletes the extra ones with the old version first. Everything in a
-  collection with a single index is kept.
+  collection with a single index is kept. The file is `0002_one_index.sql`.
 
 ## 4. MCP server
 
@@ -2033,7 +2037,7 @@ documents(id, collection_id, doc_id, title, text, frontmatter jsonb, metadata js
           UNIQUE (collection_id, doc_id))
 document_aliases(document_id, scheme, value)             -- 7.4
 document_index_state(document_id, index_id, version NULL, state, error,
-                     queued, attempts, lease_until NULL, n_chunks NULL, truncated,
+                     queued, server_fill, attempts, lease_until NULL, n_chunks NULL, truncated,
                      updated_at,
                      PRIMARY KEY (document_id, index_id))
 chunks(id, index_id, document_id, doc_version, seq, chunk_id, part, text,
@@ -2082,6 +2086,8 @@ document_changes(seq bigserial PRIMARY KEY, collection_id, doc_id, version NULL,
   the first and last character, as before. An unknown stretch widens the range so that
   it contains the text, never narrows it to a guess: a chunk in the stretch between
   pages 11 and 13 has pages 11 to 12.
+- **`indexes`** has one row per collection with the resolved settings (3.3) and `revision`,
+  the number of rebuilds plus one (3.5).
 - **`chunks`** of all indexes share one table (6.3). `part` is `text` or `table` (5.2).
   `doc_version` is the version the chunk was cut from.
 - **Chunk id.** `chunk_id` is derived from the document's `doc_id` and `version`, the
@@ -2089,9 +2095,10 @@ document_changes(seq bigserial PRIMARY KEY, collection_id, doc_id, version NULL,
   SHA-256 of the canonical JSON array `[doc_id, version, chunker_version, seq]` (no
   whitespace, UTF-8). A JSON array rather than a joined string, because `doc_id` may
   contain `:`. It is unique within an index, also for two documents with the same text.
-- **`document_index_state`** holds, per document and index, the served version, the
+- **`document_index_state`** holds, per document, the served version, the
   progress of the current one (10.3), and the embedding queue: `queued` (the server has
-  work to do for it), `attempts`, `lease_until` (a claim or a retry delay) and
+  work to do for it), `server_fill` (false after a rebuild with `fill: "none"`: that work
+  is only the lexical data of kept chunks, 3.5), `attempts`, `lease_until` (a claim or a retry delay) and
   `n_chunks` (the count announced by chunk batches, 10.4), and `truncated` (chunks of
   the current version counted as truncated, 12.8).
 - **Vectors** live in one table per index, created with the index and replaced when a
@@ -2676,7 +2683,8 @@ evaluation uses (CLAUDE.md). The pipeline behind it is section 13.
 An id that no longer exists but is in `chunk_history`
 returns 410 `superseded` with the document id, the version it came from, the current
 `version`, and the lines it covered; the caller can then read those lines of the current
-document. An id that was never known is 404.
+document. The message differs when the versions are the same: then a rebuild with another
+chunker replaced the chunk (3.5). An id that was never known is 404.
 
 ### 11.5 Endpoints for packages
 

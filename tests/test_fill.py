@@ -12,7 +12,7 @@ import httpx
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
-from helpers import Cli, h, make_collection, token_for
+from helpers import Cli, make_collection, rebuild, token_for
 from psycopg import sql
 
 from pg_retrieve.client import Client
@@ -104,12 +104,6 @@ def put(client: TestClient, w: Client, doc_id: str, text: str, **body: Any) -> A
     return r.json()
 
 
-def new_index(client: TestClient, root: str, name: str, **body: Any) -> Any:
-    r = client.post(f"{BASE}/indexes", json={"name": name, **body}, headers=h(root))
-    assert r.status_code == 201, r.text
-    return r.json()
-
-
 def run_fill(w: Client, target: Target, server: ModelServer, **kw: Any) -> tuple[Any, str]:
     log = io.StringIO()
     cfg = EndpointConfig(base_url="http://vllm.test/v1")
@@ -117,8 +111,8 @@ def run_fill(w: Client, target: Target, server: ModelServer, **kw: Any) -> tuple
     return report, log.getvalue()
 
 
-def vectors(db: psycopg.Connection, index: str) -> list[tuple[str, int, list[float]]]:
-    cur = db.execute("SELECT id FROM indexes WHERE name = %s", (index,))
+def vectors(db: psycopg.Connection) -> list[tuple[str, int, list[float]]]:
+    cur = db.execute("SELECT id FROM indexes")
     row = cur.fetchone()
     assert row is not None
     cur = db.execute(
@@ -132,40 +126,40 @@ def vectors(db: psycopg.Connection, index: str) -> list[tuple[str, int, list[flo
 
 
 def test_index_exposes_the_model_entry(client: TestClient, writer: Client, root: str) -> None:
-    idx = new_index(client, root, "q", embedding="worker", fill="none")
+    idx = rebuild(client, root, COLL, embedding="worker", fill="none")
     entry = idx["embedding"]["entry"]
     assert entry["document_prefix"] == "doc: "
     assert "endpoint" not in entry
     assert "backend" not in entry
-    assert writer.get_index(COLL, "q")["embedding"]["entry"] == entry
+    assert writer.get_index(COLL)["embedding"]["entry"] == entry
 
 
 def test_state_listing(client: TestClient, writer: Client, root: str) -> None:
     for i in range(3):
-        put(client, writer, f"d{i}", f"# D{i}\n\ntext {i}\n")
-    new_index(client, root, "q", embedding="worker", fill="none")
-    put(client, writer, "d3", "# D3\n\ntext\n")  # fill server: lexical in q
-    got = list(writer.index_documents(COLL, "q", ("pending", "lexical"), page=2))
+        put(client, writer, f"d{i}", f"# D{i}\n\ntext {i}\n", fill="none")
+    rebuild(client, root, COLL, embedding="worker", fill="none")
+    put(client, writer, "d3", "# D3\n\ntext\n")  # chunked by the server
+    got = list(writer.index_documents(COLL, ("pending", "lexical"), page=2))
     assert [(d["doc_id"], d["state"]) for d in got] == [
         ("d0", "pending"),
         ("d1", "pending"),
         ("d2", "pending"),
         ("d3", "lexical"),
     ]
-    assert list(writer.index_documents(COLL, "q", ("ready",))) == []
-    r = client.get(f"{BASE}/indexes/q/documents?state=done", headers=writer._http.headers)
+    assert list(writer.index_documents(COLL, ("ready",))) == []
+    r = client.get(f"{BASE}/index/documents?state=done", headers=writer._http.headers)
     assert r.status_code == 422
 
 
-def test_fill_new_index_and_server_chunks(
+def test_fill_documents_and_server_chunks(
     client: TestClient, writer: Client, root: str, db: psycopg.Connection
 ) -> None:
-    put(client, writer, "long", TEXT)
+    put(client, writer, "long", TEXT, fill="none")  # pending
     put(client, writer, "small", SMALL)
-    new_index(client, root, "q", embedding="worker", fill="none")  # both pending
+    rebuild(client, root, COLL, embedding="worker", fill="none")
     put(client, writer, "later", SMALL.replace("b quarks", "taus"))  # lexical: server chunks
     put(client, writer, "empty", "---\ntitle: nothing\n---\n", fill="none")  # no chunks
-    target = target_of(writer, COLL, "q", None)
+    target = target_of(writer, COLL, None)
     server = ModelServer()
 
     report, log = run_fill(writer, target, server, batch=2, limit=0)
@@ -178,9 +172,9 @@ def test_fill_new_index_and_server_chunks(
     report, log = run_fill(writer, target, server, batch=2, jobs=2)
     assert (report.filled, report.failed) == (4, 0), log
     assert "filled long (ready)" in log
-    states = writer.get_index(COLL, "q")["states"]
+    states = writer.get_index(COLL)["states"]
     assert states == {"pending": 0, "lexical": 0, "ready": 4, "failed": 0}
-    stored = vectors(db, "q")
+    stored = vectors(db)
     assert {d for d, _, _ in stored} == {"long", "small", "later"}
     assert all(v == pytest.approx([0.6, 0.8, 0.0], abs=1e-3) for _, _, v in stored)  # normalised
     assert server.inputs[0] == "pg-retrieve start-up check"
@@ -192,42 +186,38 @@ def test_fill_new_index_and_server_chunks(
     assert (report.filled, report.failed) == (0, 0)
     assert server.inputs == []  # not even the check
 
-    # the index serves search once ready, with vectors from the worker
-    r = client.put(f"{BASE}/indexes/q/status", json={"status": "ready"}, headers=h(root))
-    assert r.status_code == 200, r.text
-
 
 def test_too_long_chunks_are_shortened_and_counted(
     client: TestClient, writer: Client, root: str, db: psycopg.Connection
 ) -> None:
     put(client, writer, "long", TEXT, fill="none")
     put(client, writer, "small", SMALL, fill="none")
-    new_index(client, root, "q", embedding="worker", fill="none")
+    rebuild(client, root, COLL, embedding="worker", fill="none")
     server = ModelServer()
     server.limit = 1500
-    report, log = run_fill(writer, target_of(writer, COLL, "q", None), server)
+    report, log = run_fill(writer, target_of(writer, COLL, None), server)
     assert (report.filled, report.failed) == (2, 0), log
     assert report.truncated > 0
     assert f"filled long (ready, {report.truncated} truncated)" in log
     assert "filled small (ready)" in log
-    assert writer.get_index(COLL, "q")["truncated_chunks"] == report.truncated
+    assert writer.get_index(COLL)["truncated_chunks"] == report.truncated
 
 
 def test_checks_before_work(client: TestClient, writer: Client, root: str) -> None:
-    new_index(client, root, "lex", embedding=None)
+    rebuild(client, root, COLL, embedding=None)
     with pytest.raises(FillError, match="lexical-only"):
-        target_of(writer, COLL, "lex", None)
+        target_of(writer, COLL, None)
 
-    new_index(client, root, "q", embedding="worker", fill="none")
+    rebuild(client, root, COLL, embedding="worker", fill="none")
     put(client, writer, "small", SMALL)
-    target = target_of(writer, COLL, "q", None)
+    target = target_of(writer, COLL, None)
     with pytest.raises(FillError, match="not listed"):
         run_fill(writer, target, ModelServer(name="other"))
     with pytest.raises(FillError, match="dimensions"):
         run_fill(writer, target, ModelServer(dim=4))
 
     # a serving name differs from the entry's: the fingerprint does not include it
-    other = target_of(writer, COLL, "q", "other")
+    other = target_of(writer, COLL, "other")
     assert other.fingerprint == target.fingerprint
     server = ModelServer(name="other")
     report, _ = run_fill(writer, other, server)
@@ -238,12 +228,12 @@ def test_checks_before_work(client: TestClient, writer: Client, root: str) -> No
 def test_chunker_mismatch(
     client: TestClient, writer: Client, root: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    new_index(client, root, "q", embedding="worker", fill="none")
+    rebuild(client, root, COLL, embedding="worker", fill="none")
     from pg_retrieve.chunking import markdown
 
     monkeypatch.setattr(markdown.MarkdownChunker, "version", "999")
     with pytest.raises(FillError, match="install the service's"):
-        target_of(writer, COLL, "q", None)
+        target_of(writer, COLL, None)
 
 
 def test_changed_document_fails_and_exit_codes(
@@ -253,9 +243,9 @@ def test_changed_document_fails_and_exit_codes(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    new_index(client, root, "q", embedding="worker", fill="none")
+    rebuild(client, root, COLL, embedding="worker", fill="none")
     put(client, writer, "small", SMALL, fill="none")
-    target = target_of(writer, COLL, "q", None)
+    target = target_of(writer, COLL, None)
     server = ModelServer()
 
     real = writer.get_document
@@ -273,7 +263,6 @@ def test_changed_document_fails_and_exit_codes(
 
     args = argparse.Namespace(
         collection=COLL,
-        index="q",
         embed_url=None,
         embed_model=None,
         jobs=1,
@@ -290,6 +279,6 @@ def test_changed_document_fails_and_exit_codes(
     args.dry_run = True
     assert run(args, writer) == 0
     assert "0 filled, 0 failed" in capsys.readouterr().out
-    args.dry_run, args.index = False, "missing"
+    args.dry_run, args.collection = False, "delphi/missing"
     args.embed_url = "http://vllm.test/v1"
     assert run(args, writer) == 1  # 404 from the service

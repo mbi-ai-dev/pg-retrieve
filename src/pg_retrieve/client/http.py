@@ -100,14 +100,14 @@ class Client:
             out["missing"] += got["missing"]
         return out
 
-    def get_index(self, collection: str, index: str) -> dict[str, Any]:
-        """The index with its chunker, model entry and counts (3.5, 10.4)."""
-        return self._call("GET", f"collections/{_c(collection)}/indexes/{_i(index)}")
+    def get_index(self, collection: str) -> dict[str, Any]:
+        """The index with its chunker, model entry and counts (3.3, 10.4)."""
+        return self._call("GET", f"collections/{_c(collection)}/index")
 
     def index_documents(
-        self, collection: str, index: str, states: tuple[str, ...], page: int = 1000
+        self, collection: str, states: tuple[str, ...], page: int = 1000
     ) -> Iterator[dict[str, Any]]:
-        """`doc_id`, `version`, `state`, `queued`, `n_chunks` of the index's documents in
+        """`doc_id`, `version`, `state`, `queued`, `n_chunks` of the documents in
         `states`, in `doc_id` order, over as many pages as needed (10.4)."""
         cursor: str | None = None
         while True:
@@ -116,7 +116,7 @@ class Client:
                 params["cursor"] = cursor
             got = self._call(
                 "GET",
-                f"collections/{_c(collection)}/indexes/{_i(index)}/documents",
+                f"collections/{_c(collection)}/index/documents",
                 params=params,
             )
             yield from got["documents"]
@@ -128,16 +128,14 @@ class Client:
         """The whole stored document: `text`, `title`, `version` and metadata (10.2)."""
         return self._call("GET", f"collections/{_c(collection)}/documents/{quote(doc_id, safe='')}")
 
-    def post_chunks(self, collection: str, index: str, batch: dict[str, Any]) -> dict[str, Any]:
+    def post_chunks(self, collection: str, batch: dict[str, Any]) -> dict[str, Any]:
         """One chunk batch of 10.4; returns the document's `state`."""
-        return self._call("POST", f"collections/{_c(collection)}/indexes/{_i(index)}/chunks", batch)
+        return self._call("POST", f"collections/{_c(collection)}/index/chunks", batch)
 
-    def embed(self, collection: str, index: str, inputs: list[str]) -> dict[str, Any]:
+    def embed(self, collection: str, inputs: list[str]) -> dict[str, Any]:
         """`inputs` embedded as given by the service's endpoint for the index's model:
         `model`, `fingerprint`, `vectors` (14.3)."""
-        return self._call(
-            "POST", f"collections/{_c(collection)}/indexes/{_i(index)}:embed", {"inputs": inputs}
-        )
+        return self._call("POST", f"collections/{_c(collection)}/index:embed", {"inputs": inputs})
 
     def _call(
         self,
@@ -169,7 +167,3 @@ class Client:
 
 def _c(collection: str) -> str:
     return quote(collection, safe="/")
-
-
-def _i(index: str) -> str:
-    return quote(index, safe="")

@@ -57,7 +57,7 @@ spec:
         - {name: shm, mountPath: /dev/shm}
 
     - name: worker
-      image: registry.cern.ch/ghcr.io/mbi-ai-dev/pg-retrieve:0.2.1  # CHANGE: the service's version
+      image: registry.cern.ch/ghcr.io/mbi-ai-dev/pg-retrieve:0.3.1  # CHANGE: the service's version
       command: ["sleep", "infinity"]              # driven with kubectl exec
       env:
         - name: PG_RETRIEVE_EMBED_URL

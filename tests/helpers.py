@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 from collections.abc import Callable
+from typing import Any
 
 from fastapi.testclient import TestClient
 
@@ -24,3 +25,11 @@ def h(token: str) -> dict[str, str]:
 def make_collection(client: TestClient, root: str, name: str) -> None:
     r = client.post("/collections", json={"name": name, "description": name}, headers=h(root))
     assert r.status_code == 201, r.text
+
+
+def rebuild(client: TestClient, root: str, name: str, **settings: Any) -> dict[str, Any]:
+    """Change the settings of the collection's index (3.5)."""
+    r = client.post(f"/collections/{name}/index:rebuild", json=settings, headers=h(root))
+    assert r.status_code == 200, r.text
+    out: dict[str, Any] = r.json()
+    return out

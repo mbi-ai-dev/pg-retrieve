@@ -79,7 +79,7 @@ async def put_document(
     except DocumentError as exc:
         raise _error(exc) from exc
     try:
-        states = await fill.on_put(
+        state = await fill.on_put(
             conn,
             svc.embedders,
             coll.id,
@@ -97,7 +97,7 @@ async def put_document(
         "changed": result.changed,
         "created": result.created,
         "warnings": result.warnings,
-        "indexes": states,
+        "state": state,
     }
 
 
@@ -164,11 +164,9 @@ async def diff(
 
 
 @router.get("/collections/{name:path}/documents/{ref:path}/outline")
-async def get_outline(
-    name: str, ref: str, who: CallerDep, conn: ConnDep, index: str | None = None
-) -> dict[str, Any]:
+async def get_outline(name: str, ref: str, who: CallerDep, conn: ConnDep) -> dict[str, Any]:
     try:
-        return await reading.outline(conn, who, ref, collection=name, index=index)
+        return await reading.outline(conn, who, ref, collection=name)
     except ScopeError as exc:
         raise service_error(exc) from exc
 

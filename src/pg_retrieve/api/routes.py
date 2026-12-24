@@ -202,11 +202,9 @@ async def create_collection(
     if row is None:
         raise ApiError(409, "exists", f"collection {body.name} exists")
     try:
-        await index_store.create_default(conn, svc.config, row[0])
+        await index_store.create(conn, svc.config, row[0])
     except index_store.IndexingError as exc:
-        raise ApiError(
-            exc.status, exc.error, f"the default index: {exc.message}", exc.detail
-        ) from exc
+        raise ApiError(exc.status, exc.error, f"the index: {exc.message}", exc.detail) from exc
     await store.audit(conn, who.principal_id, "collection.create", "ok", collection=body.name)
     cid, cname, cdesc, created = row
     return _collection_out(store.Collection(cid, cname, cdesc, created, profile.ref), Role.ADMIN)
@@ -301,7 +299,7 @@ async def change_collection(
 @router.delete("/collections/{name:path}", status_code=204)
 async def delete_collection(name: str, who: CallerDep, conn: ConnDep, svc: ServiceDep) -> Response:
     coll, _ = await require(svc, conn, who, name, Role.ADMIN, "collection.delete")
-    await index_store.drop_vector_tables(conn, coll.id)
+    await index_store.before_collection_delete(conn, coll.id)
     await conn.execute("DELETE FROM collections WHERE id = %s", (coll.id,))
     await store.audit(conn, who.principal_id, "collection.delete", "ok", collection=name)
     return Response(status_code=204)

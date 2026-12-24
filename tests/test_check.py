@@ -13,7 +13,7 @@ from typing import Any
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from helpers import Cli, h, make_collection, token_for
+from helpers import Cli, h, make_collection, rebuild, token_for
 
 from pg_retrieve.client import Client
 from pg_retrieve.client.check import check, run
@@ -127,12 +127,6 @@ def writer(client: TestClient, run_cli: Cli, root: str) -> Client:
     return w
 
 
-def new_index(client: TestClient, root: str, name: str, **body: Any) -> Any:
-    r = client.post(f"{BASE}/indexes", json={"name": name, **body}, headers=h(root))
-    assert r.status_code == 201, r.text
-    return r.json()
-
-
 def local_embedder(target: Any, server: Local) -> OpenAIEmbedder:
     return OpenAIEmbedder("worker", target.model, server.endpoint())
 
@@ -140,13 +134,13 @@ def local_embedder(target: Any, server: Local) -> OpenAIEmbedder:
 def test_embed_route(
     client: TestClient, writer: Client, root: str, run_cli: Cli, gateway: Gateway
 ) -> None:
-    new_index(client, root, "g", embedding="gemma", fill="none")
-    got = writer.embed(COLL, "g", ["a", "b"])
+    rebuild(client, root, COLL, embedding="gemma", fill="none")
+    got = writer.embed(COLL, ["a", "b"])
     assert got["model"] == "gemma"
     assert got["vectors"] == [vec("a"), vec("b")]  # as given: no prefix added
     assert gateway.inputs == ["a", "b"]
 
-    url, hd = f"{BASE}/indexes/g:embed", writer._http.headers
+    url, hd = f"{BASE}/index:embed", writer._http.headers
     r = client.post(url, json={"inputs": ["x"] * 21}, headers=hd)
     assert r.status_code == 422
     r = client.post(url, json={"inputs": ["x" * 5001]}, headers=hd)
@@ -155,10 +149,11 @@ def test_embed_route(
     assert client.post(url, json={"inputs": ["x"]}, headers=hd).status_code == 502
     gateway.fail = False
 
-    new_index(client, root, "w", embedding="worker", fill="none")
-    r = client.post(f"{BASE}/indexes/w:embed", json={"inputs": ["x"]}, headers=hd)
+    rebuild(client, root, COLL, embedding="worker", fill="none")
+    r = client.post(url, json={"inputs": ["x"]}, headers=hd)
     assert (r.status_code, r.json()["error"]) == (409, "not_callable")
-    r = client.post(f"{BASE}/indexes/default:embed", json={"inputs": ["x"]}, headers=hd)
+    rebuild(client, root, COLL, embedding=None)
+    r = client.post(url, json={"inputs": ["x"]}, headers=hd)
     assert r.status_code == 422  # lexical-only
 
     run_cli("principal", "create", "rita")
@@ -168,8 +163,8 @@ def test_embed_route(
 
 
 def test_same_server_behaviour_passes(client: TestClient, writer: Client, root: str) -> None:
-    new_index(client, root, "g", embedding="gemma", fill="none")
-    target = target_of(writer, COLL, "g", None)
+    rebuild(client, root, COLL, embedding="gemma", fill="none")
+    target = target_of(writer, COLL, None)
     result = asyncio.run(check(writer, target, local_embedder(target, Local()), samples=3))
     assert result.passed
     assert result.samples == 3
@@ -189,8 +184,8 @@ def test_a_too_long_sample_goes_to_both_servers_as_cut(
     text = "---\ntitle: Long\n---\n# L\n\n" + "0.193 0.014 " * 250 + "\n"
     r = client.put(f"{BASE}/documents/long", json={"text": text}, headers=writer._http.headers)
     assert r.status_code == 200, r.text
-    new_index(client, root, "g", embedding="gemma", fill="none")
-    target = target_of(writer, COLL, "g", None)
+    rebuild(client, root, COLL, embedding="gemma", fill="none")
+    target = target_of(writer, COLL, None)
     local = Local()
     local.limit = 1500
     result = asyncio.run(check(writer, target, local_embedder(target, local)))
@@ -204,8 +199,8 @@ def test_a_too_long_sample_goes_to_both_servers_as_cut(
 def test_a_server_side_prefix_fails(
     client: TestClient, writer: Client, root: str, gateway: Gateway
 ) -> None:
-    new_index(client, root, "g", embedding="gemma", fill="none")
-    target = target_of(writer, COLL, "g", None)
+    rebuild(client, root, COLL, embedding="gemma", fill="none")
+    target = target_of(writer, COLL, None)
     local = Local(lambda t: "task: search result | query: " + t)  # adds its own prefix
     result = asyncio.run(check(writer, target, local_embedder(target, local)))
     assert not result.passed
@@ -217,14 +212,14 @@ def test_a_server_side_prefix_fails(
 
 
 def test_fill_checks_first(client: TestClient, writer: Client, root: str) -> None:
-    new_index(client, root, "g", embedding="gemma", fill="none")
-    target = target_of(writer, COLL, "g", None)
+    rebuild(client, root, COLL, embedding="gemma", fill="none")
+    target = target_of(writer, COLL, None)
     cfg = EndpointConfig(base_url="http://vllm.test/v1")
     bad = Local(lambda t: t + " ")
 
     with pytest.raises(FillError, match="compatibility check failed"):
         asyncio.run(fill(writer, target, cfg, None, log=io.StringIO(), endpoint=bad.endpoint()))
-    assert writer.get_index(COLL, "g")["states"]["ready"] == 0
+    assert writer.get_index(COLL)["states"]["ready"] == 0
 
     log = io.StringIO()
     report = asyncio.run(fill(writer, target, cfg, None, log=log, endpoint=Local().endpoint()))
@@ -232,8 +227,8 @@ def test_fill_checks_first(client: TestClient, writer: Client, root: str) -> Non
     assert (report.filled, report.failed) == (5, 0)
 
     # a worker-only model: nothing to compare, the fill goes on
-    new_index(client, root, "w", embedding="worker", fill="none")
-    w = target_of(writer, COLL, "w", "gemma-on-gateway")
+    rebuild(client, root, COLL, embedding="worker", fill="none")
+    w = target_of(writer, COLL, "gemma-on-gateway")
     log = io.StringIO()
     report = asyncio.run(fill(writer, w, cfg, None, log=log, endpoint=Local().endpoint()))
     assert "nothing to compare" in log.getvalue()
@@ -247,10 +242,9 @@ def test_command(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    new_index(client, root, "g", embedding="gemma", fill="none")
+    rebuild(client, root, COLL, embedding="gemma", fill="none")
     args = argparse.Namespace(
         collection=COLL,
-        index="g",
         embed_url=None,
         embed_model=None,
         samples=4,
@@ -273,7 +267,7 @@ def test_command(
     text = capsys.readouterr().out
     out = json.loads(text[text.index('{\n  "passed"') :])  # after the app's log lines
     assert out["passed"] is True
-    assert out["fingerprint"] == writer.get_index(COLL, "g")["embedding"]["fingerprint"]
+    assert out["fingerprint"] == writer.get_index(COLL)["embedding"]["fingerprint"]
 
     local.alter = lambda t: t.upper()
     args.json = False

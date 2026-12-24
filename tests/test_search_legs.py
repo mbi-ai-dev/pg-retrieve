@@ -6,6 +6,7 @@ import math
 import re
 import zlib
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -131,7 +132,6 @@ def in_scope(
     body: Body,
     *,
     collections: list[str] | None = None,
-    index: str | None = None,
     filters: dict[str, Any] | None = None,
 ) -> Any:
     svc = client.app.state.service  # type: ignore[attr-defined]
@@ -140,7 +140,7 @@ def in_scope(
         async with svc.pool.connection() as conn:
             who = await auth_store.authenticate(conn, token, svc.config.auth, svc.static_groups)
             assert who is not None
-            sc = await scope_mod.resolve(conn, who, collections, index, filters)
+            sc = await scope_mod.resolve(conn, who, collections, filters)
             return await body(conn, sc)
 
     assert client.portal is not None
@@ -238,7 +238,7 @@ def test_filters(client: TestClient, corpus: str) -> None:
 
 def test_only_the_served_version_is_searched(client: TestClient, corpus: str) -> None:
     put(client, corpus, "charm", "# Quarkonia\n\nA new text about bottomonium.\n", {"year": 1997})
-    # the embedding index keeps serving the old version until the new one has vectors
+    # the index keeps serving the old version until the new one has vectors
     assert lex(client, corpus, "charm") == ["charm"]
     assert lex(client, corpus, "bottomonium") == []
     drain(client)
@@ -255,6 +255,20 @@ def test_vector_leg_hnsw_and_exact(client: TestClient, corpus: str) -> None:
     assert not exact
     hits, exact = vec(client, corpus, "charm quark lifetime peak", filters={"year": [1995]})
     assert (hits, exact) == (["b-life"], True)
+
+
+def test_vector_leg_after_a_rebuild(client: TestClient, corpus: str) -> None:
+    """A search that read the index before a rebuild gets no hits from the new vectors."""
+    svc = client.app.state.service  # type: ignore[attr-defined]
+
+    async def body(conn: AsyncConnection[Any], sc: scope_mod.Scope) -> legs.LegResult:
+        qv = await legs.QueryVectors(10).get(svc.embedders["bow"], "charm")
+        old = replace(sc.targets[0].index, revision=0)
+        return await legs.vector(conn, svc.config, old, qv, sc.filter, 10)
+
+    res = in_scope(client, corpus, body)
+    assert res.hits == []
+    assert "rebuilt during the search" in res.notes[0]
 
 
 EXACT_OFF: dict[str, Any] = {
@@ -284,9 +298,6 @@ def test_scope(client: TestClient, corpus: str, run_cli: Cli) -> None:
     with pytest.raises(ScopeError) as info:
         in_scope(client, corpus, names, collections=["missing"])
     assert info.value.status == 404
-    with pytest.raises(ScopeError) as info:
-        in_scope(client, corpus, names, index="nope")
-    assert info.value.status == 422
     outsider = token_for(run_cli, "eve")
     assert in_scope(client, outsider, names) == []
     with pytest.raises(ScopeError):
@@ -305,7 +316,7 @@ def test_search_hybrid(client: TestClient, corpus: str) -> None:
     assert r.status_code == 200, r.text
     body = r.json()
     top = body["hits"][0]
-    assert (top["doc_id"], top["collection"], top["index"]) == ("charm", COLL, "default")
+    assert (top["doc_id"], top["collection"]) == ("charm", COLL)
     assert top["lines"][0] <= top["snippet"]["lines"][0] <= top["snippet"]["lines"][1]
     assert "charm" in top["snippet"]["text"].lower()
     s = top["scores"]
@@ -318,7 +329,7 @@ def test_search_hybrid(client: TestClient, corpus: str) -> None:
     assert body["legs"] == {"lex": "ok", "vec": "ok"}
     assert body["queries"]["lex"] == [{"text": "charm quark lifetime", "weight": 2.0,
                                        "source": "original", "expanded": False}]  # fmt: skip
-    assert body["indexes"][COLL]["fingerprint"]
+    assert set(body["indexes"][COLL]) == {"chunker_version", "fingerprint", "normaliser_version"}
     assert body["stages"] == {"expansion": "off", "hit_expansion": "off", "rerank": "off"}
     assert set(body["timings_ms"]) >= {"scope", "embed", "legs", "fuse", "results", "total"}
     assert len({h_["doc_id"] for h_ in body["hits"]}) == len(body["hits"])  # one chunk each

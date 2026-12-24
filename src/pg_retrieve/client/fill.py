@@ -1,6 +1,6 @@
 """`pg-retrieve fill`: the embedding worker (docs/spec.md 1.6, 10.4).
 
-An API client that fills one index with vectors from a model server next to it, usually
+An API client that fills a collection's index with vectors from a model server next to it, usually
 vLLM on a GPU host. It reads the stored documents from the service, chunks them with the
 shared chunker, embeds the chunks with the index's own model entry, and posts them with
 their vectors. It has no model configuration of its own beyond the server's URL.
@@ -54,7 +54,6 @@ class Target:
     """What the worker needs of the index (10.4)."""
 
     collection: str
-    index: str
     chunker: str
     chunker_version: str
     options: dict[str, Any]
@@ -69,15 +68,14 @@ class Target:
 def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "fill",
-        help="fill an index with vectors from a model server next to this host",
-        description="The embedding worker: reads the documents of INDEX that still lack "
+        help="fill a collection's index with vectors from a model server next to this host",
+        description="The embedding worker: reads the documents of COLLECTION that still lack "
         "vectors from the service, chunks and embeds them through the model server at "
         "--embed-url (usually vLLM), and posts the chunks with their vectors. The service "
         "URL comes from --url or PG_RETRIEVE_URL, the token from PG_RETRIEVE_TOKEN, the "
         "model server's key from PG_RETRIEVE_EMBED_KEY.",
     )
     p.add_argument("collection")
-    p.add_argument("index")
     p.add_argument(
         "--embed-url",
         help="the model server's OpenAI base URL, e.g. "
@@ -133,7 +131,7 @@ def run(args: argparse.Namespace, client: Client | None = None) -> int:
     )
     with client:
         try:
-            target = target_of(client, args.collection, args.index, args.embed_model)
+            target = target_of(client, args.collection, args.embed_model)
             report = asyncio.run(
                 fill(
                     client,
@@ -158,12 +156,12 @@ def run(args: argparse.Namespace, client: Client | None = None) -> int:
     return 0 if report.ok else 1
 
 
-def target_of(client: Client, collection: str, index: str, serving_name: str | None) -> Target:
+def target_of(client: Client, collection: str, serving_name: str | None) -> Target:
     """The index's chunker and model entry, checked against this client (10.4)."""
-    info = client.get_index(collection, index)
+    info = client.get_index(collection)
     embedding = info.get("embedding")
     if not embedding:
-        raise FillError(f"index {index} is lexical-only: there is nothing to embed")
+        raise FillError(f"the index of {collection} is lexical-only: there is nothing to embed")
     entry = embedding.get("entry")
     if not isinstance(entry, dict):
         raise FillError("the service does not return the model entry; upgrade it")
@@ -187,7 +185,6 @@ def target_of(client: Client, collection: str, index: str, serving_name: str | N
         )
     return Target(
         collection,
-        index,
         info["chunker"],
         version,
         dict(info["chunker_options"]),
@@ -214,9 +211,7 @@ async def fill(
     after the compatibility check of 14.3 unless `check` is false. `endpoint` replaces
     the model server's client, for tests."""
     out = log or sys.stderr
-    todo = await asyncio.to_thread(
-        lambda: list(client.index_documents(target.collection, target.index, TODO))
-    )
+    todo = await asyncio.to_thread(lambda: list(client.index_documents(target.collection, TODO)))
     if limit is not None:
         todo = todo[:limit]
     report = Report()
@@ -311,7 +306,7 @@ async def fill_document(
                 for c, e in zip(chunks[i : i + batch], embedded[i : i + batch], strict=True)
             ],
         }
-        got = await asyncio.to_thread(client.post_chunks, target.collection, target.index, body)
+        got = await asyncio.to_thread(client.post_chunks, target.collection, body)
         state = str(got["state"])
     return state, sum(e.truncated for e in embedded)
 

@@ -1,14 +1,15 @@
-"""Index endpoints and chunk batches (docs/spec.md 3.5, 10.3, 10.4, 11.2).
+"""The index of a collection and chunk batches (docs/spec.md 3, 10.3, 10.4, 11.2).
 
 Registered before the collection routes: `{name:path}` would otherwise swallow
-`<collection>/indexes/<index>`.
+`<collection>/index`.
 """
 
 from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Path, Query, Response
+from fastapi import APIRouter, Query
+from psycopg import AsyncConnection
 from pydantic import BaseModel, ConfigDict, Field
 
 from pg_retrieve.api.deps import CallerDep, ConnDep, ServiceDep
@@ -19,16 +20,13 @@ from pg_retrieve.auth.model import Role
 from pg_retrieve.documents import store as doc_store
 from pg_retrieve.documents.store import DocumentError
 from pg_retrieve.embedding.errors import EmbeddingError
-from pg_retrieve.indexes import fill, stats
+from pg_retrieve.indexes import fill, rebuild, stats
 from pg_retrieve.indexes import store as index_store
 from pg_retrieve.indexes.store import IndexingError
 
 router = APIRouter()
 # Registered before the document routes, whose `{name:path}/documents` would match it.
 early = APIRouter()
-
-INDEX = r"^[A-Za-z0-9][A-Za-z0-9._-]*$"
-IndexName = Annotated[str, Path(pattern=INDEX, max_length=100)]
 
 
 class Body(BaseModel):
@@ -39,17 +37,28 @@ def _error(exc: IndexingError) -> ApiError:
     return ApiError(exc.status, exc.error, exc.message, exc.detail)
 
 
-# indexes (3.5) -----------------------------------------------------------------------------
+# the index (3.3, 3.5) ---------------------------------------------------------------------
 
 
-@router.get("/collections/{name:path}/indexes")
-async def list_indexes(name: str, who: CallerDep, conn: ConnDep, svc: ServiceDep) -> dict[str, Any]:
-    coll, _ = await require(svc, conn, who, name, Role.READ, "index.list")
-    return {"indexes": [i.out() for i in await index_store.listing(conn, coll.id)]}
+@router.get("/collections/{name:path}/index")
+async def get_index(name: str, who: CallerDep, conn: ConnDep, svc: ServiceDep) -> dict[str, Any]:
+    coll, _ = await require(svc, conn, who, name, Role.READ, "index.get")
+    found = await _index(conn, coll.id)
+    return {
+        **found.out(),
+        **await index_store.counts(conn, found.id),
+        "lex_stats": _stats_out(await stats.get(conn, found.id)),
+    }
 
 
-class IndexRequest(Body):
-    name: str = Field(pattern=INDEX, max_length=100)
+async def _index(conn: AsyncConnection[Any], collection_id: int) -> index_store.Index:
+    try:
+        return await index_store.get(conn, collection_id)
+    except IndexingError as exc:
+        raise _error(exc) from exc
+
+
+class RebuildRequest(Body):
     chunker: str | None = None
     chunker_options: dict[str, Any] | None = None
     embedding: str | None = None
@@ -59,37 +68,50 @@ class IndexRequest(Body):
     fill: Literal["server", "none"] = "server"
 
 
-@router.post("/collections/{name:path}/indexes", status_code=201)
-async def create_index(
-    name: str, body: IndexRequest, who: CallerDep, conn: ConnDep, svc: ServiceDep
+@router.post("/collections/{name:path}/index:rebuild")
+async def rebuild_index(
+    name: str,
+    who: CallerDep,
+    conn: ConnDep,
+    svc: ServiceDep,
+    body: RebuildRequest | None = None,
 ) -> dict[str, Any]:
-    coll, _ = await require(svc, conn, who, name, Role.ADMIN, "index.create")
-    # omitted fields take index.defaults; an explicit null stays null (3.5)
+    """Change the settings and recompute what depends on them (3.5)."""
+    coll, _ = await require(svc, conn, who, name, Role.ADMIN, "index.rebuild")
+    body = body or RebuildRequest()
+    # omitted fields keep their value; null is a value for `embedding` and `lexicon` only
     given = body.model_dump(include=set(index_store.FIELDS), exclude_unset=True)
     for key in ("chunker", "normaliser", "lexical_backend", "chunker_options"):
         if key in given and given[key] is None:
             del given[key]
     try:
-        index = await index_store.create(
-            conn, svc.config, coll.id, body.name, given, fill=body.fill
+        done = await rebuild.rebuild(
+            conn, svc.config, coll.id, given, server_fill=body.fill == "server"
         )
     except IndexingError as exc:
         raise _error(exc) from exc
-    await auth_store.audit(
-        conn, who.principal_id, "index.create", "ok", collection=name, object_id=body.name
-    )
-    return {**index.out(), **await index_store.counts(conn, index.id)}
+    if done.changed:
+        await auth_store.audit(
+            conn,
+            who.principal_id,
+            "index.rebuild",
+            "ok",
+            collection=name,
+            detail={"settings": sorted(given), "removed": done.removed, "fill": body.fill},
+        )
+    return {
+        "changed": done.changed,
+        "removed": done.removed,
+        "affected_documents": done.affected,
+        **done.index.out(),
+        **await index_store.counts(conn, done.index.id),
+    }
 
 
-@router.post("/collections/{name:path}/indexes/{index}:retry")
-async def retry_failed(
-    name: str, index: IndexName, who: CallerDep, conn: ConnDep, svc: ServiceDep
-) -> dict[str, Any]:
+@router.post("/collections/{name:path}/index:retry")
+async def retry_failed(name: str, who: CallerDep, conn: ConnDep, svc: ServiceDep) -> dict[str, Any]:
     coll, _ = await require(svc, conn, who, name, Role.WRITE, "index.retry")
-    try:
-        found = await index_store.get(conn, coll.id, index)
-    except IndexingError as exc:
-        raise _error(exc) from exc
+    found = await _index(conn, coll.id)
     cur = await conn.execute(
         "UPDATE document_index_state SET queued = true, attempts = 0, lease_until = NULL"
         " WHERE index_id = %s AND state = 'failed'",
@@ -102,10 +124,9 @@ class EmbedRequest(Body):
     inputs: list[str] = Field(min_length=1)
 
 
-@router.post("/collections/{name:path}/indexes/{index}:embed")
+@router.post("/collections/{name:path}/index:embed")
 async def embed_inputs(
     name: str,
-    index: IndexName,
     body: EmbedRequest,
     who: CallerDep,
     conn: ConnDep,
@@ -113,12 +134,9 @@ async def embed_inputs(
 ) -> dict[str, Any]:
     """The inputs embedded through the service's endpoint, as given (14.3)."""
     coll, _ = await require(svc, conn, who, name, Role.WRITE, "index.embed")
-    try:
-        found = await index_store.get(conn, coll.id, index)
-    except IndexingError as exc:
-        raise _error(exc) from exc
+    found = await _index(conn, coll.id)
     if found.embed_model is None:
-        raise ApiError(422, "invalid", f"index {index} is lexical-only")
+        raise ApiError(422, "invalid", "the index is lexical-only")
     limits = svc.config.embed
     problems = []
     if len(body.inputs) > limits.check_max_texts:
@@ -140,26 +158,9 @@ async def embed_inputs(
     return {"model": found.embed_model, "fingerprint": found.fingerprint, "vectors": vectors}
 
 
-@router.get("/collections/{name:path}/indexes/{index}")
-async def get_index(
-    name: str, index: IndexName, who: CallerDep, conn: ConnDep, svc: ServiceDep
-) -> dict[str, Any]:
-    coll, _ = await require(svc, conn, who, name, Role.READ, "index.get")
-    try:
-        found = await index_store.get(conn, coll.id, index)
-    except IndexingError as exc:
-        raise _error(exc) from exc
-    return {
-        **found.out(),
-        **await index_store.counts(conn, found.id),
-        "lex_stats": _stats_out(await stats.get(conn, found.id)),
-    }
-
-
-@early.get("/collections/{name:path}/indexes/{index}/documents")
+@early.get("/collections/{name:path}/index/documents")
 async def index_documents(
     name: str,
-    index: IndexName,
     who: CallerDep,
     conn: ConnDep,
     svc: ServiceDep,
@@ -176,12 +177,10 @@ async def index_documents(
             422, "invalid", f"state: a comma-separated list of {', '.join(index_store.STATES)}"
         )
     try:
-        found = await index_store.get(conn, coll.id, index)
         after = doc_store.decode_cursor(cursor) if cursor else None
-    except IndexingError as exc:
-        raise _error(exc) from exc
     except DocumentError as exc:
         raise ApiError(422, "invalid", str(exc)) from exc
+    found = await _index(conn, coll.id)
     rows, last = await index_store.document_states(conn, found.id, wanted, limit, after)
     return {"documents": rows, "next": doc_store.encode_cursor(last) if last else None}
 
@@ -196,85 +195,18 @@ def _stats_out(st: stats.Stats | None) -> dict[str, Any] | None:
     }
 
 
-@router.post("/collections/{name:path}/indexes/{index}:refresh-stats")
+@router.post("/collections/{name:path}/index:refresh-stats")
 async def refresh_stats(
-    name: str, index: IndexName, who: CallerDep, conn: ConnDep, svc: ServiceDep
+    name: str, who: CallerDep, conn: ConnDep, svc: ServiceDep
 ) -> dict[str, Any]:
     """Refresh the BM25 statistics now (6.5)."""
     coll, _ = await require(svc, conn, who, name, Role.WRITE, "index.refresh_stats")
-    try:
-        found = await index_store.get(conn, coll.id, index)
-    except IndexingError as exc:
-        raise _error(exc) from exc
+    found = await _index(conn, coll.id)
     if found.lexical_backend != "tsvector":
-        raise ApiError(409, "no_statistics", f"index {index} does not use tsvector storage")
+        raise ApiError(409, "no_statistics", "the index does not use tsvector storage")
     if not await stats.refresh(conn, found.id, svc.config.lexical.bm25.refresh_timeout_s):
         raise ApiError(409, "busy", "the statistics of this index are being refreshed")
     return {"lex_stats": _stats_out(await stats.get(conn, found.id))}
-
-
-@router.delete("/collections/{name:path}/indexes/{index}", status_code=204)
-async def delete_index(
-    name: str, index: IndexName, who: CallerDep, conn: ConnDep, svc: ServiceDep
-) -> Response:
-    coll, _ = await require(svc, conn, who, name, Role.ADMIN, "index.delete")
-    try:
-        await index_store.delete(conn, coll.id, index)
-    except IndexingError as exc:
-        raise _error(exc) from exc
-    await auth_store.audit(
-        conn, who.principal_id, "index.delete", "ok", collection=name, object_id=index
-    )
-    return Response(status_code=204)
-
-
-class StatusRequest(Body):
-    status: Literal["building", "ready", "retired"]
-
-
-@router.put("/collections/{name:path}/indexes/{index}/status")
-async def set_status(
-    name: str,
-    index: IndexName,
-    body: StatusRequest,
-    who: CallerDep,
-    conn: ConnDep,
-    svc: ServiceDep,
-) -> dict[str, Any]:
-    coll, _ = await require(svc, conn, who, name, Role.ADMIN, "index.status")
-    try:
-        found = await index_store.set_status(conn, coll.id, index, body.status)
-    except IndexingError as exc:
-        raise _error(exc) from exc
-    await auth_store.audit(
-        conn,
-        who.principal_id,
-        "index.status",
-        "ok",
-        collection=name,
-        object_id=index,
-        detail={"status": body.status},
-    )
-    return found.out()
-
-
-class DefaultRequest(Body):
-    index: str = Field(pattern=INDEX, max_length=100)
-
-
-@router.put("/collections/{name:path}/default-index")
-async def set_default(
-    name: str, body: DefaultRequest, who: CallerDep, conn: ConnDep, svc: ServiceDep
-) -> dict[str, Any]:
-    coll, _ = await require(svc, conn, who, name, Role.ADMIN, "index.default")
-    try:
-        found = await index_store.set_default(conn, coll.id, body.index)
-    except IndexingError as exc:
-        raise _error(exc) from exc
-    await auth_store.audit(
-        conn, who.principal_id, "index.default", "ok", collection=name, object_id=body.index
-    )
-    return found.out()
 
 
 # chunk batches (10.4) ---------------------------------------------------------------------
@@ -300,20 +232,15 @@ class BatchRequest(Body):
     chunks: list[ChunkIn] = Field(max_length=10_000)
 
 
-@router.post("/collections/{name:path}/indexes/{index}/chunks")
+@router.post("/collections/{name:path}/index/chunks")
 async def post_chunks(
     name: str,
-    index: IndexName,
     body: BatchRequest,
     who: CallerDep,
     conn: ConnDep,
     svc: ServiceDep,
 ) -> dict[str, Any]:
     coll, _ = await require(svc, conn, who, name, Role.WRITE, "index.chunks")
-    try:
-        found = await index_store.get(conn, coll.id, index)
-    except IndexingError as exc:
-        raise _error(exc) from exc
     cur = await conn.execute(
         "SELECT id FROM documents WHERE collection_id = %s AND doc_id = %s",
         (coll.id, body.doc_id),
@@ -330,7 +257,7 @@ async def post_chunks(
     try:
         result = await fill.post_batch(
             conn,
-            found,
+            coll.id,
             svc.embedders,
             int(row[0]),
             body.version,
@@ -341,4 +268,4 @@ async def post_chunks(
         )
     except IndexingError as exc:
         raise _error(exc) from exc
-    return {"collection": name, "index": index, **result}
+    return {"collection": name, **result}

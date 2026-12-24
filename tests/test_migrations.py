@@ -194,13 +194,12 @@ def test_deleting_a_collection_removes_its_data(conn: psycopg.Connection, schema
     coll = _seed(conn, schema)
     doc = _document(conn, coll, "a")
     idx = conn.execute(
-        "INSERT INTO indexes (collection_id, name, chunker, chunker_version, normaliser,"
-        " normaliser_version, lexical_backend) VALUES (%s, 'default', 'markdown', 'm/1/x',"
+        "INSERT INTO indexes (collection_id, chunker, chunker_version, normaliser,"
+        " normaliser_version, lexical_backend) VALUES (%s, 'markdown', 'm/1/x',"
         " 'none', '1', 'tsvector') RETURNING id",
         (coll,),
     ).fetchone()
     assert idx is not None
-    conn.execute("UPDATE collections SET default_index_id = %s WHERE id = %s", (idx[0], coll))
     conn.execute(
         "INSERT INTO chunks (index_id, document_id, doc_version, seq, chunk_id, part, text,"
         " char_start, char_end, line_start, line_end, tsv)"
@@ -216,8 +215,65 @@ def test_lexical_only_index_has_no_embedding(conn: psycopg.Connection, schema: s
     coll = _seed(conn, schema)
     with pytest.raises(psycopg.errors.CheckViolation):
         conn.execute(
-            "INSERT INTO indexes (collection_id, name, chunker, chunker_version, normaliser,"
+            "INSERT INTO indexes (collection_id, chunker, chunker_version, normaliser,"
             " normaliser_version, lexical_backend, embed_model)"
-            " VALUES (%s, 'v', 'markdown', 'm', 'none', '1', 'tsvector', 'gemma')",
+            " VALUES (%s, 'markdown', 'm', 'none', '1', 'tsvector', 'gemma')",
             (coll,),
         )
+
+
+# 0002: one index per collection (3.8) ---------------------------------------------------
+
+
+def _with_named_indexes(
+    conn: psycopg.Connection, schema: str, monkeypatch: pytest.MonkeyPatch, names: list[str]
+) -> None:
+    """A database as version 0.3 left it, with these indexes in one collection."""
+    files = migrations.shipped()
+    monkeypatch.setattr(migrations, "shipped", lambda: files[:1])
+    coll = _seed(conn, schema)
+    monkeypatch.setattr(migrations, "shipped", lambda: files)
+    doc = _document(conn, coll, "a")
+    for i, name in enumerate(names):
+        idx = conn.execute(
+            "INSERT INTO indexes (collection_id, name, chunker, chunker_version, normaliser,"
+            " normaliser_version, lexical_backend, status) VALUES (%s, %s, 'markdown', 'm/1/x',"
+            " 'none', '1', 'tsvector', 'ready') RETURNING id",
+            (coll, name),
+        ).fetchone()
+        assert idx is not None
+        if i == 0:
+            conn.execute("UPDATE collections SET default_index_id = %s", (idx[0],))
+        conn.execute(
+            "INSERT INTO chunks (index_id, document_id, doc_version, seq, chunk_id, part, text,"
+            " char_start, char_end, line_start, line_end, tsv)"
+            " VALUES (%s, %s, %s, 0, 'c1', 'text', 'x', 0, 1, 1, 1, to_tsvector('simple', 'x'))",
+            (idx[0], doc, V1),
+        )
+        conn.execute(
+            "INSERT INTO document_index_state (document_id, index_id, version, state, n_chunks)"
+            " VALUES (%s, %s, %s, 'ready', 1)",
+            (doc, idx[0], V1),
+        )
+
+
+def test_a_single_index_is_kept(
+    conn: psycopg.Connection, schema: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _with_named_indexes(conn, schema, monkeypatch, ["default"])
+    assert migrations.migrate(conn, schema)[0].version == 2
+    row = conn.execute(
+        "SELECT i.revision, s.state, s.version, c.chunk_id FROM indexes i"
+        " JOIN document_index_state s ON s.index_id = i.id JOIN chunks c ON c.index_id = i.id"
+    ).fetchone()
+    assert row == (1, "ready", V1, "c1")
+
+
+def test_several_indexes_are_refused_by_name(
+    conn: psycopg.Connection, schema: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _with_named_indexes(conn, schema, monkeypatch, ["default", "gemma-t4"])
+    with pytest.raises(MigrationError, match=r"delphi/notes \(default, gemma-t4\)"):
+        migrations.migrate(conn, schema)
+    assert conn.execute("SELECT count(*) FROM chunks").fetchone() == (2,)  # nothing changed
+    assert migrations.status(conn, schema).pending[0].version == 2

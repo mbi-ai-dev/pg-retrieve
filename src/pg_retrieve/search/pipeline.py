@@ -59,7 +59,6 @@ class SearchRequest(BaseModel):
     hyde: str | None = Field(None, min_length=1, max_length=4000)
     collections: list[str] | None = None
     filters: dict[str, Any] | None = None
-    index: str | None = None
     mode: Literal["lex", "vec", "hybrid"] = "hybrid"
     expand: bool | None = None
     rerank: bool | None = None
@@ -193,7 +192,7 @@ async def _search(
         timings[name] = round((now - clock) * 1000, 1)
         clock = now
 
-    sc = await scope_mod.resolve(conn, who, req.collections, req.index, req.filters)
+    sc = await scope_mod.resolve(conn, who, req.collections, req.filters)
     _check_fields(req.fields, sc.targets)
     lap("scope")
     with ctx.tracer.start_as_current_span("search.expand") as span:
@@ -297,10 +296,7 @@ async def _search(
         vec_status = "ok" if not vs.unavailable else ("partial" if ran else "failed")
     return {
         "hits": hits,
-        "indexes": {
-            t.collection: {"index": t.index.name, "fingerprint": t.index.fingerprint}
-            for t in sc.targets
-        },
+        "indexes": {t.collection: t.index.versions() for t in sc.targets},
         "queries": {"lex": [q.out() for q in lex_q], "vec": [q.out() for q in vec_q]},
         "legs": {"lex": "ok" if lex_q and sc.targets else "off", "vec": vec_status},
         "vector_unavailable": vs.unavailable,
@@ -337,7 +333,6 @@ def _search_attributes(
     lex, vec = out["queries"]["lex"], out["queries"]["vec"]
     attrs: dict[str, Any] = {
         "pg_retrieve.collections": list(indexes),
-        "pg_retrieve.indexes": [v["index"] for v in indexes.values()],
         "pg_retrieve.fingerprints": [v["fingerprint"] or "" for v in indexes.values()],
         "pg_retrieve.config_hash": config.config_hash,
         "pg_retrieve.search.mode": req.mode,
@@ -463,15 +458,12 @@ async def _embed(ctx: Context, targets: list[Target], queries: list[Planned]) ->
 
 def _model(ctx: Context, index: Index) -> tuple[str, Embedder | None]:
     if index.embed_model is None or index.fingerprint is None:
-        return f"index {index.name} has no embedding", None
+        return "the index has no embedding", None
     e = ctx.embedders.get(index.embed_model)
     if e is None or not e.available:
         return f"model {index.embed_model} is not available", None
     if e.fingerprint != index.fingerprint:
-        return (
-            f"model {index.embed_model} no longer has the fingerprint of index {index.name}",
-            None,
-        )
+        return f"model {index.embed_model} no longer has the index's fingerprint", None
     return "", e
 
 
@@ -506,7 +498,6 @@ async def _run(
             span.set_attributes(
                 {
                     "pg_retrieve.collection": t.collection,
-                    "pg_retrieve.index": t.index.name,
                     "pg_retrieve.query.source": q.source,
                     "pg_retrieve.query.expanded": q.expanded,
                     "pg_retrieve.query.length": len(q.text),
@@ -543,8 +534,8 @@ _HIT = (
     " c.page_start, c.page_end, c.doc_version,"
     " CASE WHEN c.doc_version = d.version"
     " THEN substr(d.text, c.char_start + 1, c.char_end - c.char_start) ELSE c.text END,"
-    " d.doc_id, d.title, d.origin, d.fields, d.source, i.name"
-    " FROM chunks c JOIN documents d ON d.id = c.document_id JOIN indexes i ON i.id = c.index_id"
+    " d.doc_id, d.title, d.origin, d.fields, d.source"
+    " FROM chunks c JOIN documents d ON d.id = c.document_id"
     " WHERE c.id = ANY(%s)"
 )
 
@@ -566,7 +557,9 @@ def _hits(
     phrases, terms = _snippet_terms([q.text for q in lex_q] + ([req.query] if req.query else []))
     out: list[dict[str, Any]] = []
     for f in final:
-        r = rows[f.row_id]
+        r = rows.get(f.row_id)
+        if r is None:  # replaced or rebuilt since the legs ran
+            continue
         raw = str(r[9])
         hit: dict[str, Any] = {
             "chunk_id": f.chunk_id,
@@ -574,7 +567,6 @@ def _hits(
             "doc_id": r[10],
             "title": r[11],
             "version": r[8],
-            "index": r[15],
             "part": r[2],
             "heading_path": list(r[3]),
             "lines": [r[4], r[5]],
