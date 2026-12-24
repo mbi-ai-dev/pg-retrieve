@@ -35,9 +35,9 @@ fill". Throughput on real documents is still to be measured with a larger `fill`
 ## Steps
 
 1. **Secrets.** EmbeddingGemma is gated on Hugging Face: accept its licence with the
-   account whose token you use. The pg-retrieve token is a personal token from the
-   service's `/me` page with role `write` on the collection and an expiry of a few days
-   (`docs/spec.md` 1.6).
+   account whose token you use. The pg-retrieve token is a personal token
+   (`POST /me/tokens`, or `pg-retrieve auth token create`) with role `write` on the
+   collection and an expiry of a few days (`docs/spec.md` 1.6).
 
    ```sh
    kubectl create secret generic hf-token --from-literal=HF_TOKEN=hf_...
@@ -93,7 +93,7 @@ fill". Throughput on real documents is still to be measured with a larger `fill`
    `fill` runs the check again first. Time this run to get the throughput.
 
 6. **Clean up.** Delete the pod with `kubectl delete pod pgr-gpu-worker`. Revoke the
-   pg-retrieve token on `/me`, or let it expire.
+   pg-retrieve token (`DELETE /me/tokens/{id}`), or let it expire.
 
 7. **Record the results** in `docs/cern-infrastructure.md` with the date:
    - the vLLM version and attention backend;

@@ -64,9 +64,6 @@ class Issuer:
     config: IssuerConfig
     issuer_url: str = ""  # from discovery; until then derived from the discovery URL
     jwks_uri: str | None = None
-    authorization_endpoint: str | None = None
-    token_endpoint: str | None = None
-    end_session_endpoint: str | None = None
     keys: dict[str, jwt.PyJWK] = field(default_factory=dict)
     loaded: bool = False
     last_fetch: float = -REFETCH_INTERVAL_S
@@ -114,9 +111,6 @@ class Verifier:
                     doc = await self._get_json(issuer.config.discovery, timeout)
                     issuer.issuer_url = _required(doc, "issuer")
                     issuer.jwks_uri = _required(doc, "jwks_uri")
-                    issuer.authorization_endpoint = doc.get("authorization_endpoint")
-                    issuer.token_endpoint = doc.get("token_endpoint")
-                    issuer.end_session_endpoint = doc.get("end_session_endpoint")
                 assert issuer.jwks_uri is not None
                 jwks = await self._get_json(issuer.jwks_uri, timeout)
                 issuer.keys = _keys(jwks)
@@ -196,19 +190,6 @@ class Verifier:
             while len(self._cache) > self.cache_size:
                 self._cache.popitem(last=False)
         return Verified(issuer.name, claims, fresh=True)
-
-    async def ui_issuers(self) -> list[Issuer]:
-        """Issuers the /ui/me page offers: with a `ui_client_id` and a discovery document
-        read (loading it now, at most once a minute, if it is not yet)."""
-        out = []
-        for issuer in self.issuers.values():
-            if issuer.config.ui_client_id is None:
-                continue
-            if not issuer.loaded:
-                await self._load(issuer)
-            if issuer.loaded and issuer.authorization_endpoint and issuer.token_endpoint:
-                out.append(issuer)
-        return out
 
     def status(self) -> dict[str, str]:
         return {name: i.status for name, i in self.issuers.items()}

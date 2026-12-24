@@ -183,8 +183,6 @@ class IssuerConfig(Section):
     name_claim: str = "name"
     email_claim: str = "email"
     username_claim: str = "preferred_username"
-    ui_client_id: str | None = None
-    ui_scopes: str = "openid profile email"
     groups: list[GroupSource] = []
 
     @field_validator("audiences", mode="before")

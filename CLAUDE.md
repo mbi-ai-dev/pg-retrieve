@@ -315,8 +315,7 @@ Verified facts go to `docs/cern-infrastructure.md`; decisions go to `docs/spec.m
 
 - **API paths.** Decided 2026-12-23 (spec 11.1), not built: the HTTP API under `/v1`, the
   deployment's `server.path_prefix` before it, `/mcp` and the probes outside both. Comes
-  in the same release as the next item, as does removing the `/ui/me` page (`api/ui.py`,
-  `ui/`, `ui_client_id`, `ui_scopes`, its tests; spec 1.11). AMALDI's path layout is in
+  in the same release as the next item. AMALDI's path layout is in
   `docs/amaldi-agent-design-notes.md` section 5.
 - **One index per collection.** Built for v0.4.0 (spec section 3, migration `0002`). Left:
   the backup recipe in the manual, and before a database is upgraded, deleting its extra

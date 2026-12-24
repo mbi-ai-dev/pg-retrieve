@@ -15,7 +15,6 @@ auth:
       # CERN: https://auth.cern.ch/auth/realms/cern/.well-known/openid-configuration
       audiences: [pg-retrieve]
       username_claim: preferred_username  # CERN: cern_upn
-      # ui_client_id: pg-retrieve-ui      # a public client for the /ui/me page
       groups:
         - source: claim
           path: groups
