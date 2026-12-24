@@ -20,6 +20,8 @@ from psycopg.errors import QueryCanceled
 from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from pg_retrieve import access
+from pg_retrieve.access import StoredText
 from pg_retrieve.auth.model import Caller
 from pg_retrieve.chat import Chat
 from pg_retrieve.config import Config, Prompt
@@ -183,6 +185,7 @@ async def _search(
 ) -> dict[str, Any]:
     config = ctx.config
     cfg = config.search
+    restricted = config.access.restricted_text
     timings: dict[str, float] = {}
     clock = time.perf_counter()
 
@@ -286,7 +289,12 @@ async def _search(
     final = [candidates[i] for i in order[: req.limit]]
     scored = {candidates[i].row_id: (rerank_scores[i], finals[i]) for i in order}
     lap("rerank")
-    hits = _hits(rows, final, scored, req, rankers, lex_q, cfg.snippet_chars)
+    roles = {t.collection: t.role for t in sc.targets}
+
+    def released(collection: str, fields: Mapping[str, Any] | None) -> access.Release:
+        return access.release(restricted, who, roles[collection], fields)
+
+    hits = _hits(rows, final, scored, req, rankers, lex_q, cfg.snippet_chars, released)
     lap("results")
     timings["total"] = round(sum(timings.values()), 1)
 
@@ -406,7 +414,7 @@ async def _rerank(
         r = rows[f.row_id]
         heading = list(r[3])
         context = str(r[11]) if not heading else f"{r[11]} | {' > '.join(heading)}"
-        items.append(Candidate(f.chunk_id, context, str(r[9])))
+        items.append(Candidate(f.chunk_id, context, r[9].internal()))
     prompt = ctx.config.prompts[cfg.prompt]
     got = await ctx.reranker.score(model, cfg.prompt, prompt, query, items, cfg)
     if got.status != "ok":
@@ -542,7 +550,7 @@ _HIT = (
 
 async def _rows(conn: AsyncConnection[Any], candidates: list[Fused]) -> dict[int, Any]:
     cur = await conn.execute(_HIT, ([f.row_id for f in candidates],))
-    return {int(r[0]): r for r in await cur.fetchall()}
+    return {int(r[0]): (*r[:9], StoredText(str(r[9])), *r[10:]) for r in await cur.fetchall()}
 
 
 def _hits(
@@ -553,6 +561,7 @@ def _hits(
     rankers: dict[str, str],
     lex_q: list[Planned],
     width: int,
+    released: Callable[[str, Mapping[str, Any] | None], access.Release],
 ) -> list[dict[str, Any]]:
     phrases, terms = _snippet_terms([q.text for q in lex_q] + ([req.query] if req.query else []))
     out: list[dict[str, Any]] = []
@@ -560,7 +569,7 @@ def _hits(
         r = rows.get(f.row_id)
         if r is None:  # replaced or rebuilt since the legs ran
             continue
-        raw = str(r[9])
+        rel = released(f.collection, r[13])
         hit: dict[str, Any] = {
             "chunk_id": f.chunk_id,
             "collection": f.collection,
@@ -573,11 +582,11 @@ def _hits(
             "pages": None if r[6] is None else [r[6], r[7]],
             "origin": r[12],
         }
-        if req.text == "full":
-            hit["text"] = raw
+        if req.text == "full" and not rel.limited:
+            hit["text"] = rel.full(r[9])
         else:
-            text, lines = snippet(raw, int(r[4]), phrases, terms, width)
-            hit["snippet"] = {"text": text, "lines": lines}
+            hit["snippet"] = rel.snippet(r[9], int(r[4]), width, phrases, terms)
+        hit.update(rel.marks)
         hit["scores"] = {
             "lex": f.lex,
             "lex_ranker": rankers.get(f.collection) if f.lex is not None else None,
@@ -611,35 +620,3 @@ def _snippet_terms(queries: list[str]) -> tuple[list[str], list[str]]:
         ]
         terms += [t for t in p.terms if len(t) >= 3 and t not in terms]
     return phrases, terms
-
-
-def snippet(
-    text: str, line_start: int, phrases: list[str], terms: list[str], width: int
-) -> tuple[str, list[int]]:
-    """Up to `width` characters around the first phrase, else the first term (13.9)."""
-    low = text.lower()
-    at, size = -1, 0
-    for group in (phrases, terms):
-        found = [(i, len(w)) for w in group if (i := low.find(w.lower())) >= 0]
-        if found:
-            at, size = min(found)
-            break
-    if len(text) <= width:
-        start, end = 0, len(text)
-    else:
-        start = 0 if at < 0 else max(0, at + size // 2 - width // 2)
-        end = min(len(text), start + width)
-        start = max(0, end - width)
-        if start > 0 and not text[start - 1].isspace():  # cut at word boundaries
-            nxt = min((i for i in (text.find(" ", start, end), text.find("\n", start, end))
-                       if i >= 0), default=-1)  # fmt: skip
-            start = nxt + 1 if nxt >= 0 else start
-        if end < len(text) and not text[end].isspace():
-            prev = max(text.rfind(" ", start, end), text.rfind("\n", start, end))
-            end = prev if prev > start else end
-    while start < end and text[start].isspace():
-        start += 1
-    while end > start and text[end - 1].isspace():
-        end -= 1
-    first = line_start + text.count("\n", 0, start)
-    return text[start:end], [first, first + text.count("\n", start, end)]

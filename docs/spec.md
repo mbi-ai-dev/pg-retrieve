@@ -532,10 +532,6 @@ base DNs and the in-chain rule were checked on 2026-12-05.
 
 ### 1.13 Restricted text (decided 2026-12-20)
 
-> **Not built yet** (2026-12-25): only the `full_text` token property exists, and it has
-> no effect. Until the rest is built, every reader of a collection gets the full text of
-> its documents, and neither the setting nor the header exists.
-
 Some deployments index documents whose text they may mine and quote briefly but not
 hand out in full, such as publisher versions of papers. Every document is indexed and
 searched; what a caller receives of its text depends on the caller. The core knows no
@@ -548,12 +544,15 @@ and a token property.
   `access.restricted_text.open` (a list of values, no default), and *restricted*
   otherwise, including when the value is missing or the collection's profile does not
   declare the field. Unknown means restricted. With the feature off, every document is
-  open and nothing below applies.
+  open and nothing below applies; the header `X-PGR-Agent-Token` is then ignored.
+  Values are compared exactly. `open` must be given when the feature is enabled, else
+  the service does not start; an empty list restricts every document.
 - **Who reads in full.** A request may read restricted text in full when
   - its token carries `full_text` (below), or
-  - its principal holds `write` or `admin` on the document's collection, since ingest
+  - its effective role on the document's collection is `write` or `admin`, since ingest
     clients and `fill` read the stored documents (10.4) and writers know what they
-    wrote.
+    wrote. A token's ceiling counts (1.3): a writer's token capped at `read`, as one
+    hands to an agent, gets the limited form (decided 2026-12-25).
 
   A JWT from an issuer never carries `full_text`; neither do personal tokens, except one
   a service administrator explicitly asks for (below). Readers without either get the
@@ -572,7 +571,9 @@ and a token property.
   credential can read, and restricted text is full when the agent token is valid,
   unrevoked and carries `full_text`. The agent token's own collection rights play no
   part, and an agent token without `full_text`, or an invalid one, is 401, so a
-  misconfiguration fails loudly instead of silently limiting. The header is accepted
+  misconfiguration fails loudly instead of silently limiting. That 401 has `detail`
+  `{"header": "X-PGR-Agent-Token"}` and does not call the bearer token invalid, so a
+  client does not sign its user out. The header is accepted
   only with a bearer credential; it never authenticates a request alone. The agent is
   then responsible for what it passes on (its output guard, 8.6); the core records the
   agent token's id in spans (15.3), not in the audit, since reads are not audited (1.8).
@@ -581,11 +582,15 @@ and a token property.
   - search hits (11.3, 13.9) carry a snippet of at most
     `access.restricted_text.snippet_chars` (default 200) characters, chosen as for
     `text: snippet`, whatever `text` asks for;
-  - `get_chunk` (4.9, 11.4) returns the same snippet, centred on the chunk start;
+  - `get_chunk` (4.9, 11.4) returns the same snippet, centred on the chunk start; both
+    carry it as `snippet`, without `text`;
   - `get_document`, the document endpoint with any selector and the MCP resources
     (4.5, 4.9) return the citation fields, `total_lines`, the metadata and `source`,
     with `text` `null`; MCP resources return a short Markdown note naming the document,
-    its rights value and its `source`, so a client can link the original;
+    its rights value and its `source`, so a client can link the original. A selector is
+    still resolved: `lines`, `pages` and `heading_path` describe the whole selection,
+    whatever the cap, and `next` is `null`, as there is nothing to continue with. A
+    bounded read cuts long lists in the metadata as `outline` does (4.9);
   - `outline`, `list_documents`, `list_collections`, `/resolve`, `/visible` and
     `/changes` are unchanged: headings, metadata and summaries are not the text.
 
@@ -595,7 +600,15 @@ and a token property.
 - **`rights` on every hit.** With the feature on, every search hit, `get_chunk` and
   reading response carries `rights` (the field's value or `null`) without being asked
   for in `fields`, and `text_limited`, so a client and the agent's guard can act on
-  them.
+  them. `outline` stays as it is (decided 2026-12-25), and an MCP resource is plain
+  Markdown with no place for either.
+- **One place decides.** The text of documents and chunks leaves the database code in a
+  wrapper that no response can serialise. Only `pg_retrieve.access` turns it into
+  output, for a caller, their role and the document, so an endpoint that forgets to ask
+  fails instead of leaking. A new query that selects text must wrap it the same way.
+- **What it does not prevent.** A snippet follows the query, so a persistent reader can
+  collect a text piece by piece with many searches. The rule limits what is handed out
+  per request; rate limits (4.7, not built yet) would be the means against collecting.
 - **Scope.** This is the one licence rule in the core: it limits text by a configured
   field. Quotation limits in answers (the guard), links to originals and which values a
   deployment counts as open are the deployment's and the agent's.
@@ -3774,14 +3787,14 @@ auth:                                 # sections 1.3, 1.4, 1.10
   token_max_days: 365
   group_cache_ttl: 300                # seconds
   claim_max_age: 604800               # seconds
+  lookup_stale_max: 86400             # seconds
 
 access:
   restricted_text:                    # 1.13
     enabled: false
     field: rights                     # a keyword field of the collection's profile
-    open: []                          # values that mean open, e.g. [cc0, cc-by]
+    open: null                        # required when enabled: values that mean open, e.g. [cc0, cc-by]
     snippet_chars: 200
-  lookup_stale_max: 86400             # seconds
 
 index:
   defaults:                           # for the index of a new collection (3.3)

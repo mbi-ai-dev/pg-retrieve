@@ -37,6 +37,18 @@ def unauthenticated(invalid: bool = False) -> ApiError:
     )
 
 
+def invalid_agent_token() -> ApiError:
+    """401 for the second header (1.13); it names the header and does not call the bearer
+    token invalid, so a client does not sign its user out."""
+    return ApiError(
+        401,
+        "unauthenticated",
+        "the token in X-PGR-Agent-Token is not a valid full_text token",
+        {"header": "X-PGR-Agent-Token"},
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
 BEARER_INVALID = 'Bearer error="invalid_token"'
 
 

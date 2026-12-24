@@ -51,6 +51,7 @@ async def get_chunk(
         return await reading.get_chunk(
             conn, who, chunk_id, fields=names, text=text,
             snippet_chars=svc.config.search.snippet_chars,
+            restricted=svc.config.access.restricted_text,
         )  # fmt: skip
     except ScopeError as exc:
         raise service_error(exc) from exc
