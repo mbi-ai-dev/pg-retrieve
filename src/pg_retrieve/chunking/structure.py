@@ -16,6 +16,7 @@ _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _INDENTED_FENCE = re.compile(r"^[ \t]+(`{3,}|~{3,})")  # a fence in a list item's continuation
 _SETEXT_1 = re.compile(r"^ {0,3}=+[ \t]*$")
 _SETEXT_2 = re.compile(r"^ {0,3}-+[ \t]*$")
+_TITLE_MAX = 300  # more text above an underline is a garbled scan, not a heading
 _RULE = re.compile(r"^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$")
 _IMAGE = re.compile(r"^[ \t]*!\[[^\]\n]*\]\([^)\n]*\)[ \t]*$")
 _LIST = re.compile(r"^[ \t]*(?:[-*+]|[0-9]{1,9}[.)])[ \t]+")
@@ -191,6 +192,9 @@ def scan(text: str, body_start: int) -> list[Block]:
             if _SETEXT_1.match(nxt) or (_SETEXT_2.match(nxt) and not _LIST.match(nxt)):
                 level = 1 if _SETEXT_1.match(nxt) else 2
                 title = " ".join(x.text.strip() for x in lines[i:j])
+                if len(title) > _TITLE_MAX:
+                    blocks.append(Block("paragraph", line.start, lines[j].stop))
+                    break
                 blocks.append(_heading(level, title, line.start, lines[j].stop))
                 break
             if _starts_block(lines, j) or _RULE.match(nxt):
@@ -201,7 +205,7 @@ def scan(text: str, body_start: int) -> list[Block]:
             blocks.append(Block("paragraph", line.start, lines[j - 1].stop))
             i = j
             continue
-        i = j + 1 if blocks[-1].kind == "heading" else j
+        i = j + 1 if blocks[-1].end == lines[j].stop else j  # past an underline
     return blocks
 
 

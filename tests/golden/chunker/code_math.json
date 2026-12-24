@@ -1,5 +1,5 @@
 {
- "chunker_version": "2",
+ "chunker_version": "3",
  "length": [
   {
    "seq": 0,
@@ -29,25 +29,25 @@
    "seq": 2,
    "span": [
     753,
-    1351
+    1328
    ],
    "part": "text",
    "path": [
     "Code and math"
    ],
-   "text": "```python\nvalue_26 = compute(26)\nvalue_27 = compute(27)\nvalue_28 = compute(28)\nvalue_29 = compute(29)\nvalue_30 = compute(30)\nvalue_31 = compute(31)\nvalue_32 = compute(32)\nvalue_33 = compute(33)\nvalue_34 = compute(34)\nvalue_35 = compute(35)\nvalue_36 = compute(36)\nvalue_37 = compute(37)\nvalue_38 = compute(38)\nvalue_39 = compute(39)\nvalue_40 = compute(40)\nvalue_41 = compute(41)\nvalue_42 = compute(42)\nvalue_43 = compute(43)\nvalue_44 = compute(44)\nvalue_45 = compute(45)\nvalue_46 = compute(46)\nvalue_47 = compute(47)\nvalue_48 = compute(48)\nvalue_49 = compute(49)\nvalue_50 = compute(50)\nvalue_51 = compute(51)\n"
+   "text": "```python\nvalue_26 = compute(26)\nvalue_27 = compute(27)\nvalue_28 = compute(28)\nvalue_29 = compute(29)\nvalue_30 = compute(30)\nvalue_31 = compute(31)\nvalue_32 = compute(32)\nvalue_33 = compute(33)\nvalue_34 = compute(34)\nvalue_35 = compute(35)\nvalue_36 = compute(36)\nvalue_37 = compute(37)\nvalue_38 = compute(38)\nvalue_39 = compute(39)\nvalue_40 = compute(40)\nvalue_41 = compute(41)\nvalue_42 = compute(42)\nvalue_43 = compute(43)\nvalue_44 = compute(44)\nvalue_45 = compute(45)\nvalue_46 = compute(46)\nvalue_47 = compute(47)\nvalue_48 = compute(48)\nvalue_49 = compute(49)\nvalue_50 = compute(50)\n"
   },
   {
    "seq": 3,
    "span": [
-    1351,
+    1328,
     1539
    ],
    "part": "text",
    "path": [
     "Code and math"
    ],
-   "text": "```python\nvalue_52 = compute(52)\nvalue_53 = compute(53)\nvalue_54 = compute(54)\nvalue_55 = compute(55)\nvalue_56 = compute(56)\nvalue_57 = compute(57)\nvalue_58 = compute(58)\nvalue_59 = compute(59)\n```\n"
+   "text": "```python\nvalue_51 = compute(51)\nvalue_52 = compute(52)\nvalue_53 = compute(53)\nvalue_54 = compute(54)\nvalue_55 = compute(55)\nvalue_56 = compute(56)\nvalue_57 = compute(57)\nvalue_58 = compute(58)\nvalue_59 = compute(59)\n```\n"
   },
   {
    "seq": 4,
@@ -91,25 +91,25 @@
    "seq": 2,
    "span": [
     753,
-    1351
+    1328
    ],
    "part": "text",
    "path": [
     "Code and math"
    ],
-   "text": "```python\nvalue_26 = compute(26)\nvalue_27 = compute(27)\nvalue_28 = compute(28)\nvalue_29 = compute(29)\nvalue_30 = compute(30)\nvalue_31 = compute(31)\nvalue_32 = compute(32)\nvalue_33 = compute(33)\nvalue_34 = compute(34)\nvalue_35 = compute(35)\nvalue_36 = compute(36)\nvalue_37 = compute(37)\nvalue_38 = compute(38)\nvalue_39 = compute(39)\nvalue_40 = compute(40)\nvalue_41 = compute(41)\nvalue_42 = compute(42)\nvalue_43 = compute(43)\nvalue_44 = compute(44)\nvalue_45 = compute(45)\nvalue_46 = compute(46)\nvalue_47 = compute(47)\nvalue_48 = compute(48)\nvalue_49 = compute(49)\nvalue_50 = compute(50)\nvalue_51 = compute(51)\n"
+   "text": "```python\nvalue_26 = compute(26)\nvalue_27 = compute(27)\nvalue_28 = compute(28)\nvalue_29 = compute(29)\nvalue_30 = compute(30)\nvalue_31 = compute(31)\nvalue_32 = compute(32)\nvalue_33 = compute(33)\nvalue_34 = compute(34)\nvalue_35 = compute(35)\nvalue_36 = compute(36)\nvalue_37 = compute(37)\nvalue_38 = compute(38)\nvalue_39 = compute(39)\nvalue_40 = compute(40)\nvalue_41 = compute(41)\nvalue_42 = compute(42)\nvalue_43 = compute(43)\nvalue_44 = compute(44)\nvalue_45 = compute(45)\nvalue_46 = compute(46)\nvalue_47 = compute(47)\nvalue_48 = compute(48)\nvalue_49 = compute(49)\nvalue_50 = compute(50)\n"
   },
   {
    "seq": 3,
    "span": [
-    1351,
+    1328,
     1539
    ],
    "part": "text",
    "path": [
     "Code and math"
    ],
-   "text": "```python\nvalue_52 = compute(52)\nvalue_53 = compute(53)\nvalue_54 = compute(54)\nvalue_55 = compute(55)\nvalue_56 = compute(56)\nvalue_57 = compute(57)\nvalue_58 = compute(58)\nvalue_59 = compute(59)\n```\n"
+   "text": "```python\nvalue_51 = compute(51)\nvalue_52 = compute(52)\nvalue_53 = compute(53)\nvalue_54 = compute(54)\nvalue_55 = compute(55)\nvalue_56 = compute(56)\nvalue_57 = compute(57)\nvalue_58 = compute(58)\nvalue_59 = compute(59)\n```\n"
   },
   {
    "seq": 4,

@@ -2799,7 +2799,7 @@ as paragraph text. Blocks:
 
 | Block | Recognised by | Atomic |
 |---|---|---|
-| heading | ATX `#` to `######` followed by a space; setext (`===`, `---` under a text line) | yes |
+| heading | ATX `#` to `######` followed by a space; setext (`===`, `---` under at most 300 characters of text; more is a paragraph, usually a garbled scan) | yes |
 | code | a fence of three or more backticks or tildes up to the matching fence, or to the end of the document | yes |
 | display math | a line starting with `$$` up to the line ending with `$$` (often the same line); also `\[` ... `\]` | yes |
 | table | consecutive lines starting with `\|` that include a delimiter row (`\|---`); an HTML `<table>` ... `</table>` | split by rows only (12.7) |
@@ -2843,7 +2843,7 @@ has fewer characters per token. 12.8 guards against exceeding a model's input li
 |---|---|---|---|
 | `strategy` | `length` | all | `length`, `section` or `semantic` (12.5) |
 | `target_chars` | 3000 | all | aim for chunks of this length |
-| `max_chars` | 3600 | all | no chunk is longer, except an unsplittable block (12.6) |
+| `max_chars` | 3600 | all | no chunk is longer (12.6) |
 | `min_chars` | 500 | all | shorter pieces are merged with a neighbour (12.6) |
 | `overlap` | 0.15 | all | share of `target_chars` repeated at the start of the next chunk, within a section |
 | `window` | 0.3 | `length` | the break is searched in the last `window` share before the target |
@@ -2952,7 +2952,10 @@ Rules that follow from the model:
   block (it then starts after the block).
 - **Oversized atomic blocks.** A code or math block longer than `max_chars` is split at
   line ends, the only exception to "never inside a code block". Each piece is its own
-  chunk; the opening fence line is repeated at the start of each piece's index text.
+  chunk; the opening line is repeated at the start of each piece's index text, or only
+  its fence or math marker when the line is longer than 80 characters, and counts towards
+  the piece's size. Headings directly before the block count towards its length. Short
+  text before a block that no longer fits with it becomes a chunk of its own.
   Tables are split by rows (12.7).
 - **Long sentences.** A sentence longer than `max_chars` (a garbled scan, a reference
   list without punctuation) is split at line ends, then at spaces.
@@ -2976,7 +2979,11 @@ The defaults of 5.2, made precise:
   text flow as an atomic block. A larger table becomes its own chunks with `part:
   table`: the caption (the nearest paragraph within two blocks before or after the table
   that starts with `Table`, `Tab.` or `Tabelle` and a number), the header row and as many
-  rows as fit `target_chars`, the header repeated in each piece. The span of a table
+  rows as fit `target_chars`, the header repeated in each piece. The index text leaves
+  out column padding: runs of spaces become one space and runs of delimiter dashes
+  `---`, and the sizes of pieces are counted after that. When caption and header together
+  exceed `target_chars − min_chars`, the header is not repeated but split like the rows.
+  The span of a table
   chunk covers its rows; the caption is copied into its text, so its offsets cover only
   the rows. For the surrounding text, the table is a cut with base score 60 in
   `length`, and the end of a unit in `semantic`.
@@ -3162,6 +3169,12 @@ Italian and Spanish.
   symbols. A single character other than a digit still counts as garbled.
 - **A fence inside a list item** ends the item; the fenced block, blank lines included,
   is a code block of its own, and continuation text after it is ordinary paragraphs.
+- **Padding in tables (2026-12-24, chunker version 3).** Docling pads every column to its
+  widest cell. Up to version 2 the padding was indexed and the header repeated with it:
+  65% of the text of the DELPHI table chunks was padding, and 767 table and 58 text chunks
+  were longer than `max_chars`, up to 16,011 characters. On 170 DELPHI documents, among
+  them all with such chunks, version 3 gives 21% fewer chunks (table chunks 898 instead of
+  2,799), none over `max_chars`, and every word of the old index text is still there.
 - **Golden tests** run each fixture with both strategies at small sizes
   (`target_chars` 600, `max_chars` 800, `min_chars` 100, `table_inline_max` 300) and
   store the chunker version with the expected output, so a change of output without a

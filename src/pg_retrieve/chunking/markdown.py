@@ -24,7 +24,7 @@ from pg_retrieve.chunking.structure import (
 from pg_retrieve.chunking.types import Chunk, ChunkerError, Document
 
 NAME = "markdown"
-VERSION = "2"
+VERSION = "3"
 
 DEFAULTS: dict[str, Any] = {
     "strategy": "length",
@@ -305,9 +305,21 @@ def _regions(
             if size <= opts["table_inline_max"] or _broken(text, b, opts):
                 continue  # stays in the flow as an atomic block; a broken one is dropped there
             out.append((b, _table_chunks(text, b, _caption(text, blocks, i), opts)))
-        elif b.kind in ("code", "math") and size > opts["max_chars"]:
+        elif b.kind in ("code", "math"):
+            lead = _leading_headings(blocks, i, 0)  # headings stay with the block (12.3)
+            if b.end - (b.start if lead is None else lead) <= opts["max_chars"]:
+                continue
             out.append((b, _block_pieces(text, b, opts)))
     return out
+
+
+_PADDING = re.compile(r"[ \t]{2,}")
+_DASHES = re.compile(r"(?<![^|: \t\n])-{4,}(?![^|: \t\n])")
+
+
+def _squeeze(table: str) -> str:
+    """Table text without column padding: runs of spaces and of delimiter dashes (12.7)."""
+    return _DASHES.sub("---", _PADDING.sub(" ", table))
 
 
 _ROW_END = re.compile(r"</tr>", re.IGNORECASE)
@@ -336,31 +348,37 @@ def _units(text: str, lines: list[Any], limit: int) -> list[tuple[int, int]]:
     return out
 
 
+_OPENER = re.compile(r"[ \t]*(?:`{3,}|~{3,}|\$\$|\\\[)")
+_OPENING_MAX = 80  # a longer opening line holds content and is not repeated
+
+
 def _block_pieces(text: str, block: Block, opts: dict[str, Any]) -> list[tuple[int, int, str, str]]:
-    """An oversized code or math block at line ends; the opening line starts every piece."""
+    """An oversized code or math block at line ends; the opening line starts every piece,
+    or only its fence or math marker when the line is long."""
     lines = lines_of(text[: block.end], block.start)
-    opening = lines[0].text + "\n"
+    opening = lines[0].text
+    if len(opening) > _OPENING_MAX:
+        m = _OPENER.match(opening)
+        opening = m.group(0) if m else ""
+    opening += "\n"
     limit = max(opts["target_chars"] - len(opening), opts["min_chars"])
-    pieces: list[tuple[int, int, str, str]] = []
     batch: list[tuple[int, int]] = []
     size = 0
     batches: list[list[tuple[int, int]]] = []
     for a, b in _units(text, lines, limit):
-        if batch and size + (b - a) > opts["target_chars"]:
+        if batch and size + (b - a) > limit:
             batches.append(batch)
             batch, size = [], 0
         batch.append((a, b))
         size += b - a
     if batches and size < opts["min_chars"]:  # never a piece that is only the closing fence
         last = batches[-1]
-        if last[-1][1] - last[0][0] + size <= opts["max_chars"]:
+        if len(opening) + last[-1][1] - last[0][0] + size <= opts["max_chars"]:
             batches[-1] = last + batch
             batch = []
     if batch:
         batches.append(batch)
-    for units in batches:
-        pieces.append(_block_piece(text, units, block.start, opening))
-    return pieces
+    return [_block_piece(text, units, block.start, opening) for units in batches]
 
 
 def _block_piece(
@@ -382,19 +400,30 @@ def _table_chunks(
             header = [x.text for x in lines[: k + 1]]
             rows = lines[k + 1 :]
             break
-    head = "\n".join(([caption] if caption else []) + header)
+    room = opts["target_chars"] - opts["min_chars"]  # what a piece can spend on its head
+    if len(caption) > room:
+        caption = ""  # it is in the text around the table
+    head = "\n".join(([caption] if caption else []) + [_squeeze(x) for x in header])
+    most = room if rows else opts["max_chars"] - 1
+    if len(head) > most:  # too wide to repeat: the header is split like the rows
+        head, rows = caption, lines
     if not rows:  # a header without data rows is still text to index
         return [(lines[0].start, lines[-1].stop, "table", f"{head}\n")]
     limit = max(opts["target_chars"] - len(head) - 1, opts["min_chars"])
     pieces: list[tuple[int, int, str, str]] = []
     batch: list[tuple[int, int]] = []
     size = len(head)
-    for a, b in _units(text, rows, limit):
-        if batch and size + (b - a) > opts["target_chars"]:
+    units: list[tuple[int, int]] = []
+    for row in rows:  # sizes are those of the index text, without padding
+        fits = len(_squeeze(text[row.start : row.stop])) <= limit
+        units += [(row.start, row.stop)] if fits else _units(text, [row], limit)
+    for a, b in units:
+        length = len(_squeeze(text[a:b]))
+        if batch and size + length > opts["target_chars"]:
             pieces.append(_table_piece(text, batch, head))
             batch, size = [], len(head)
         batch.append((a, b))
-        size += b - a
+        size += length
     if batch:
         pieces.append(_table_piece(text, batch, head))
     return pieces
@@ -402,7 +431,7 @@ def _table_chunks(
 
 def _table_piece(text: str, units: list[tuple[int, int]], head: str) -> tuple[int, int, str, str]:
     start, end = units[0][0], units[-1][1]
-    body = text[start:end].rstrip("\n")
+    body = _squeeze(text[start:end]).rstrip("\n")
     return (start, end, "table", f"{head}\n{body}\n" if head else f"{body}\n")
 
 
@@ -488,8 +517,15 @@ def _length(
             hard = hi
             for a, b in atomic:
                 if a < hard < b:
+                    early = _between(points, positions, s + 1, a)
+                    if early:  # a short chunk before the block, not one over the limit
+                        cuts.append((s, early[-1].pos))
+                        heading_cut.append(early[-1].heading)
+                        s = early[-1].pos
                     hard = b
                     break
+            if hard > hi and s + mx > hi:  # moved past the short chunk: start again there
+                continue
             cut = Point(min(hard, end), 0, False)
             if cut.pos >= end:
                 cuts.append((s, end))
