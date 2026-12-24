@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import pytest
 
+from pg_retrieve.access import cut_snippet
 from pg_retrieve.config import Config
 from pg_retrieve.search.fusion import RankedList, cut, fuse
 from pg_retrieve.search.legs import Hit
-from pg_retrieve.search.pipeline import SearchError, SearchRequest, plan, snippet
+from pg_retrieve.search.pipeline import SearchError, SearchRequest, plan
 
 
 def hits(*ids: str, doc: int = 1) -> list[Hit]:
@@ -91,7 +92,7 @@ TEXT = "\n".join(f"line {n} " + "word " * 12 for n in range(1, 11)) + "\nthe tar
 
 
 def test_snippet_centres_on_the_first_match() -> None:
-    text, lines = snippet(TEXT, 100, [], ["target"], 60)
+    text, lines = cut_snippet(TEXT, 100, [], ["target"], 60)
     assert "target" in text
     assert len(text) <= 60
     assert lines == [109, 110]  # the match is on the 11th line, the snippet starts before
@@ -101,8 +102,8 @@ def test_snippet_centres_on_the_first_match() -> None:
 
 
 def test_snippet_prefers_phrases_and_falls_back_to_the_start() -> None:
-    text, lines = snippet("alpha beta gamma\ndelta", 5, ["gamma delta"], ["alpha"], 100)
+    text, lines = cut_snippet("alpha beta gamma\ndelta", 5, ["gamma delta"], ["alpha"], 100)
     assert (text, lines) == ("alpha beta gamma\ndelta", [5, 6])  # short: all of it
-    text, lines = snippet(TEXT, 1, ["no such"], ["absent"], 40)
+    text, lines = cut_snippet(TEXT, 1, ["no such"], ["absent"], 40)
     assert text.startswith("line 1 ")
     assert lines == [1, 1]

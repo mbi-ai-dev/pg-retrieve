@@ -17,16 +17,17 @@ from typing import Any
 from psycopg import AsyncConnection, sql
 from psycopg.rows import dict_row
 
-from pg_retrieve import profiles
+from pg_retrieve import access, profiles
+from pg_retrieve.access import StoredText
 from pg_retrieve.auth import store as auth_store
-from pg_retrieve.auth.model import Caller, matches
+from pg_retrieve.auth.model import Caller, Role, matches
 from pg_retrieve.auth.store import Collection
+from pg_retrieve.config import RestrictedText
 from pg_retrieve.documents import outline as outline_mod
 from pg_retrieve.documents import store as doc_store
 from pg_retrieve.documents.positions import Positions
 from pg_retrieve.indexes import store as index_store
 from pg_retrieve.search import scope as scope_mod
-from pg_retrieve.search.pipeline import snippet
 from pg_retrieve.search.scope import ScopeError
 
 LIST_MAX = 10  # longer metadata lists in an outline are cut (4.9)
@@ -44,6 +45,7 @@ class ReadingError(ScopeError):
 @dataclass(frozen=True)
 class Found:
     collection: Collection
+    role: Role  # the caller's effective role on it
     doc: dict[str, Any]  # the documents row with its aliases (documents.store.find)
 
 
@@ -60,10 +62,10 @@ async def find_document(
         names = list(visible)
     found: list[Found] = []
     for name in names:
-        coll = visible[name][0]
+        coll, role = visible[name]
         doc = await doc_store.find(conn, coll.id, ref)
         if doc is not None:
-            found.append(Found(coll, doc))
+            found.append(Found(coll, role, doc))
     if not found:
         raise ReadingError(404, "not_found", f"document {ref} not found")
     if len(found) > 1:
@@ -244,11 +246,14 @@ async def read(
     sel: Selector | None = None,
     max_chars: int,
     numbered: bool = False,
+    restricted: RestrictedText,
 ) -> dict[str, Any]:
-    """A bounded read of a document's stored text (4.4, 4.9)."""
+    """A bounded read of a document's stored text (4.4, 4.9), or for a caller who may not
+    read it in full, where the selection is and what the document is (1.13)."""
     found = await find_document(conn, who, ref, collection)
     doc = found.doc
-    text: str = doc["text"]
+    rel = access.release(restricted, who, found.role, doc["fields"])
+    text: str = doc["text"].internal()  # for positions; the response takes it from `rel`
     pos = Positions(text, doc["pages"])
     total = pos.total_lines
     sel = sel or Selector()
@@ -274,6 +279,31 @@ async def read(
         start, end = found_range
         first, last = pos.line(start), pos.line(max(start, end - 1))
 
+    head = {
+        "collection": found.collection.name,
+        "doc_id": doc["doc_id"],
+        "title": doc["title"],
+        "version": doc["version"],
+    }
+    full = rel.full(doc["text"])
+    if full is None:
+        a, b = pos.line_start(first), pos.line_end(last)
+        _, _, page0, page1 = pos.span(a, max(a + 1, b))
+        return {
+            **head,
+            "lines": [first, last],
+            "pages": None if page0 is None else [page0, page1],
+            "heading_path": outline_mod.path_at(doc["outline"], a),
+            "total_lines": total,
+            "text": None,
+            "truncated": False,
+            "line_cut": False,
+            "next": None,  # there is nothing to continue with
+            "metadata": _cut_lists(doc["metadata"]),
+            "source": doc["source"],
+            **rel.marks,
+        }
+
     # the cap, at a line boundary; at least one line
     start_off = pos.line_start(first)
     stop, cut = first, False
@@ -284,7 +314,7 @@ async def read(
     else:
         end_off = pos.line_end(stop - 1)
     read_last = stop - 1
-    body = text[start_off:end_off]
+    body = full[start_off:end_off]
     if body.endswith("\n"):
         body = body[:-1]
     if numbered:
@@ -292,10 +322,7 @@ async def read(
     _, _, page0, page1 = pos.span(start_off, max(start_off + 1, end_off))
     more = read_last < last
     return {
-        "collection": found.collection.name,
-        "doc_id": doc["doc_id"],
-        "title": doc["title"],
-        "version": doc["version"],
+        **head,
         "lines": [first, read_last],
         "pages": None if page0 is None else [page0, page1],
         "heading_path": outline_mod.path_at(doc["outline"], start_off),
@@ -304,6 +331,7 @@ async def read(
         "truncated": more or cut,
         "line_cut": cut,
         "next": {"lines": {"from": read_last + 1, "to": last}} if more else None,
+        **rel.marks,
     }
 
 
@@ -327,7 +355,7 @@ async def outline(
         (doc["id"],),
     )
     chunks = [(str(r[0]), int(r[1]), int(r[2])) for r in await cur.fetchall()]
-    pos = Positions(doc["text"], doc["pages"])
+    pos = Positions(doc["text"].internal(), doc["pages"])
     names = await _principal_names(conn, [doc["created_by"], doc["updated_by"]])
     profile = await doc_store.collection_profile(conn, found.collection.id)
     return {
@@ -426,6 +454,7 @@ async def get_chunk(
     fields: Sequence[str] = (),
     text: str = "full",
     snippet_chars: int = 300,
+    restricted: RestrictedText,
 ) -> dict[str, Any]:
     visible = await auth_store.visible_collections(conn, who)
     by_id = {c.id: name for name, (c, _) in visible.items()}
@@ -443,7 +472,8 @@ async def get_chunk(
         (r[2], r[3], r[4], int(r[5]) - 1, int(r[5]) + 1),
     )
     near = {int(x[0]): str(x[1]) for x in await cur2.fetchall()}
-    raw = str(r[12])
+    raw = StoredText(str(r[12]))
+    rel = access.release(restricted, who, visible[collection][1], r[16])
     out: dict[str, Any] = {
         "chunk_id": r[1],
         "collection": collection,
@@ -458,11 +488,11 @@ async def get_chunk(
         "prev": near.get(int(r[5]) - 1),
         "next": near.get(int(r[5]) + 1),
     }
-    if text == "snippet":
-        snip, lines = snippet(raw, int(r[8]), [], [], snippet_chars)
-        out["snippet"] = {"text": snip, "lines": lines}
+    if text == "snippet" or rel.limited:
+        out["snippet"] = rel.snippet(raw, int(r[8]), snippet_chars)
     else:
-        out["text"] = raw
+        out["text"] = rel.full(raw)
+    out.update(rel.marks)
     if fields:
         values: dict[str, Any] = r[16] or {}
         out["fields"] = {n: r[17] if n == "source" else values.get(n) for n in fields}

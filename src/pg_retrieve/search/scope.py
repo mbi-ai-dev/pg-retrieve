@@ -10,7 +10,7 @@ from typing import Any
 from psycopg import AsyncConnection
 
 from pg_retrieve.auth import store as auth_store
-from pg_retrieve.auth.model import Caller, matches
+from pg_retrieve.auth.model import Caller, Role, matches
 from pg_retrieve.documents.store import collection_profile
 from pg_retrieve.indexes.store import Index, IndexingError
 from pg_retrieve.indexes.store import get as get_index
@@ -34,6 +34,7 @@ class Target:
     collection: str
     index: Index
     profile: dict[str, Any]
+    role: Role = Role.READ  # the caller's effective role on it
 
 
 @dataclass(frozen=True)
@@ -61,12 +62,13 @@ async def resolve(
 
     targets: list[Target] = []
     for name in names:
-        coll, _ = visible[name]
+        coll, role = visible[name]
         try:
             index = await get_index(conn, coll.id)
         except IndexingError:  # the collection was deleted a moment ago
             continue
-        targets.append(Target(coll.id, name, index, await collection_profile(conn, coll.id)))
+        profile = await collection_profile(conn, coll.id)
+        targets.append(Target(coll.id, name, index, profile, role))
 
     declared: dict[str, str] = {}
     for t in targets:

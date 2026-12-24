@@ -11,6 +11,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from pg_retrieve import profiles
+from pg_retrieve.access import StoredText
 from pg_retrieve.auth import store as auth_store
 from pg_retrieve.client.hashing import content_hash, normalise_text, payload_hash
 from pg_retrieve.documents import aliases as alias_store
@@ -215,7 +216,8 @@ async def _change(
 
 
 async def find(conn: AsyncConnection[Any], collection_id: int, ref: str) -> dict[str, Any] | None:
-    """A document by id, or by alias `scheme:value` when no id matches (11.2)."""
+    """A document by id, or by alias `scheme:value` when no id matches (11.2). Its `text`
+    is a `StoredText`."""
     async with conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(
             "SELECT * FROM documents WHERE collection_id = %s AND doc_id = %s",
@@ -237,6 +239,7 @@ async def find(conn: AsyncConnection[Any], collection_id: int, ref: str) -> dict
             " WHERE document_id = %s ORDER BY 1",
             (row["id"],),
         )
+        row["text"] = StoredText(row["text"])  # returned only through access.release (1.13)
         row["skipped_aliases"] = [r["alias"] for r in await cur.fetchall()]
         await cur.execute(
             "SELECT scheme || ':' || value AS alias FROM document_aliases"

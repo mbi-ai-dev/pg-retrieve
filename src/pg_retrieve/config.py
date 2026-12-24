@@ -461,6 +461,25 @@ class TelemetryConfig(Section):
     logs: bool = False
 
 
+class RestrictedText(Section):
+    """Limits the text of documents whose rights value is not open, by caller (1.13)."""
+
+    enabled: bool = False
+    field: str = Field("rights", min_length=1)
+    open: list[str] | None = None  # required when enabled; [] restricts every document
+    snippet_chars: int = Field(200, ge=1)
+
+    @model_validator(mode="after")
+    def _open_is_given(self) -> RestrictedText:
+        if self.enabled and self.open is None:
+            raise ValueError("enabled needs open, the values that mean open ([] for none)")
+        return self
+
+
+class AccessConfig(Section):
+    restricted_text: RestrictedText = RestrictedText()
+
+
 class ExtensionsConfig(Section):
     enabled: list[str] = []
 
@@ -473,7 +492,8 @@ class Prompt(Section):
 # the whole configuration -------------------------------------------------------------
 
 HASHED_SECTIONS = ("models", "index", "lexical", "search", "prompts", "extensions")
-"""The sections that can change results, and so enter the config hash (14.6)."""
+"""The sections that can change results, and so enter the config hash (14.6), with
+`access.restricted_text`."""
 
 
 class Config(Section):
@@ -482,6 +502,7 @@ class Config(Section):
     server: ServerConfig = ServerConfig()
     database: DatabaseConfig = DatabaseConfig()
     auth: AuthConfig = AuthConfig()
+    access: AccessConfig = AccessConfig()
     models: ModelsConfig = ModelsConfig()
     index: IndexConfig = IndexConfig()
     lexical: LexicalConfig = LexicalConfig()
@@ -546,6 +567,7 @@ class Config(Section):
         """The sections that can change results, without URLs and secrets (14.6)."""
         dumped = self.model_dump(mode="json", by_alias=True)
         out = {name: dumped[name] for name in HASHED_SECTIONS}
+        out["access"] = {"restricted_text": dumped["access"]["restricted_text"]}
         for endpoint in out["models"]["endpoints"].values():
             endpoint.pop("base_url", None)
             endpoint.pop("api_key_secret", None)

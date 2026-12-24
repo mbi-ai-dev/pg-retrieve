@@ -119,6 +119,12 @@ class Caller:
     issuer: str | None = None  # the OIDC issuer of the principal, for group lookups
     username: str | None = None  # the user name those lookups use (1.12)
     full_text: bool = False  # the token may read restricted text in full (1.13)
+    agent_token_id: int | None = None  # a valid full_text token of X-PGR-Agent-Token (1.13)
+
+    @property
+    def reads_full_text(self) -> bool:
+        """Through its own token or an agent's; a role on the collection counts apart."""
+        return self.full_text or self.agent_token_id is not None
 
     @property
     def restricted(self) -> bool:

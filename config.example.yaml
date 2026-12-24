@@ -29,6 +29,14 @@ auth:
         #   nested: true
   admins: ["local:admin"]
 
+# Limit the text of documents that may not be handed out in full (spec 1.13). The
+# collection's profile must declare the field; a missing value means restricted.
+# access:
+#   restricted_text:
+#     enabled: true
+#     field: rights
+#     open: [cc0, cc-by]
+
 models:
   endpoints:
     gateway:

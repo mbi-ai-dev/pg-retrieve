@@ -37,8 +37,8 @@ from starlette.types import Receive, Scope, Send
 
 import pg_retrieve
 from pg_retrieve import reading
-from pg_retrieve.api.deps import Service, authenticate, bearer
-from pg_retrieve.api.errors import BEARER_INVALID
+from pg_retrieve.api.deps import Service, authenticate, bearer, with_agent_token
+from pg_retrieve.api.errors import BEARER_INVALID, ApiError
 from pg_retrieve.auth.model import Caller
 from pg_retrieve.auth.oidc import IssuerUnavailableError
 from pg_retrieve.config import McpConfig
@@ -301,6 +301,7 @@ def build(config: McpConfig) -> MCPServer:
             return await reading.read(
                 conn, who, doc_id, collection=collection, sel=sel,
                 max_chars=svc.config.mcp.max_chars, numbered=True,
+                restricted=svc.config.access.restricted_text,
             )  # fmt: skip
 
         return await _call(ctx, run, text_apart=True)
@@ -321,6 +322,7 @@ def build(config: McpConfig) -> MCPServer:
             return await reading.get_chunk(
                 conn, who, chunk_id, fields=fields or [], text=text,
                 snippet_chars=svc.config.search.snippet_chars,
+                restricted=svc.config.access.restricted_text,
             )  # fmt: skip
 
         return await _call(ctx, run)
@@ -351,12 +353,15 @@ def build(config: McpConfig) -> MCPServer:
                 out = await reading.read(
                     conn, who, ref, collection=collection, sel=reading.selector(raw),
                     max_chars=svc.config.mcp.max_chars,
+                    restricted=svc.config.access.restricted_text,
                 )  # fmt: skip
         except ScopeError as exc:
             text = f"{exc.error}: {exc.message}"
             if exc.status == 404:
                 raise ResourceNotFoundError(text) from exc
             raise ResourceError(text) from exc
+        if out["text"] is None:
+            return _limited_note(out)
         text = str(out["text"])
         if out["next"] is not None:
             a, b = out["lines"]
@@ -368,6 +373,21 @@ def build(config: McpConfig) -> MCPServer:
         return text
 
     return server
+
+
+def _limited_note(out: dict[str, Any]) -> str:
+    """What a resource says instead of a restricted document's text (1.13)."""
+    rights = "unknown" if out["rights"] is None else out["rights"]
+    lines = [
+        f"The text of `{out['doc_id']}` ({out['title']}) is restricted and not returned here.",
+        "",
+        f"- Collection: {out['collection']}",
+        f"- Rights: {rights}",
+    ]
+    if out["source"]:
+        source = json.dumps(to_jsonable_python(out["source"]), ensure_ascii=False)
+        lines.append(f"- Source: {source}")
+    return "\n".join(lines) + "\n"
 
 
 Body = Callable[[AsyncConnection[Any], Service, Caller], Awaitable[dict[str, Any]]]
@@ -391,12 +411,13 @@ def _result(out: dict[str, Any], *, text_apart: bool = False) -> CallToolResult:
     `text_apart`, the document text follows the JSON as its own block, unescaped.
     """
     body: dict[str, Any] = to_jsonable_python(out)
+    text_apart = text_apart and body.get("text") is not None  # null: limited (1.13)
     head = {k: v for k, v in body.items() if k != "text"} if text_apart else body
     blocks = [
         TextContent(type="text", text=json.dumps(head, ensure_ascii=False, separators=(",", ":")))
     ]
     if text_apart:
-        blocks.append(TextContent(type="text", text=str(body.get("text", ""))))
+        blocks.append(TextContent(type="text", text=str(body["text"])))
     return CallToolResult(content=blocks, structured_content=body)
 
 
@@ -424,10 +445,16 @@ class Endpoint:
         try:
             async with svc.pool.connection() as conn:
                 who = await authenticate(svc, conn, token)
+                if who is not None:
+                    who = await with_agent_token(svc, conn, who, headers)
         except IssuerUnavailableError as exc:
             body = {"error": "issuer_unavailable", "message": str(exc),
                     "detail": {"issuer": exc.issuer}}  # fmt: skip
             return await _json(send, 503, body, [(b"retry-after", b"60")])
+        except ApiError as exc:  # the agent token (1.13)
+            body = {"error": exc.error, "message": exc.message, "detail": exc.detail}
+            extra = [(k.lower().encode(), v.encode()) for k, v in (exc.headers or {}).items()]
+            return await _json(send, exc.status, body, extra)
         if who is None:
             body = {"error": "unauthenticated", "message": "a valid bearer token is required",
                     "detail": {}}  # fmt: skip

@@ -11,7 +11,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Header, Path, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from pg_retrieve import reading
+from pg_retrieve import access, reading
 from pg_retrieve.api.deps import CallerDep, ConnDep, ServiceDep
 from pg_retrieve.api.errors import ApiError, not_found, service_error
 from pg_retrieve.api.routes import require
@@ -202,13 +202,15 @@ async def get_document(
                 sel=reading.selector(raw),
                 max_chars=max_chars or svc.config.mcp.max_chars,
                 numbered=numbered,
+                restricted=svc.config.access.restricted_text,
             )
         except ScopeError as exc:
             raise service_error(exc) from exc
-    coll, _ = await require(svc, conn, who, name, Role.READ, "document.get")
+    coll, role = await require(svc, conn, who, name, Role.READ, "document.get")
     doc = await store.find(conn, coll.id, ref)
     if doc is None:
         raise not_found("document")
+    rel = access.release(svc.config.access.restricted_text, who, role, doc["fields"])
     return {
         "collection": name,
         "doc_id": doc["doc_id"],
@@ -226,7 +228,8 @@ async def get_document(
         "origin": doc["origin"],
         "created_at": doc["created_at"],
         "updated_at": doc["updated_at"],
-        "text": doc["text"],
+        "text": rel.full(doc["text"]),
+        **rel.marks,
     }
 
 

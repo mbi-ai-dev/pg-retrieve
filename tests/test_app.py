@@ -116,7 +116,10 @@ def test_info(
     assert body["config_hash"] == config.config_hash
     assert body["version"]
     assert body["telemetry"] == {"capture_content": False}
-    assert set(body["config"]) == {"models", "index", "lexical", "search", "prompts", "extensions"}
+    assert set(body["config"]) == {
+        "models", "index", "lexical", "search", "prompts", "extensions", "access",
+    }  # fmt: skip
+    assert body["config"]["access"]["restricted_text"]["enabled"] is False
 
 
 def test_access_log_line(client: TestClient, capsys: pytest.CaptureFixture[str]) -> None:

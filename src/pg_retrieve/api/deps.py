@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import AsyncIterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Annotated, Any
 
 from fastapi import Depends, Request
@@ -12,7 +12,7 @@ from opentelemetry import trace
 from psycopg import AsyncConnection
 from psycopg_pool import AsyncConnectionPool
 
-from pg_retrieve.api.errors import ApiError, unauthenticated
+from pg_retrieve.api.errors import ApiError, invalid_agent_token, unauthenticated
 from pg_retrieve.auth import store
 from pg_retrieve.auth.lookups import Lookups
 from pg_retrieve.auth.model import Caller
@@ -32,6 +32,8 @@ from pg_retrieve.search.rerank import Reranker
 from pg_retrieve.telemetry import Telemetry
 
 log = logging.getLogger("pg_retrieve.auth")
+
+AGENT_HEADER = "x-pgr-agent-token"
 
 
 @dataclass
@@ -108,6 +110,24 @@ async def authenticate(
     return None
 
 
+async def with_agent_token(
+    svc: Service, conn: AsyncConnection[Any], who: Caller, headers: Mapping[str, str]
+) -> Caller:
+    """The caller, reading restricted text in full when an agent vouches for it with its
+    own `full_text` token (1.13). It changes nothing else, least of all the collections.
+
+    Raises a 401 `ApiError` for a token that is not valid or lacks the property.
+    """
+    token = headers.get(AGENT_HEADER)
+    if token is None or not svc.config.access.restricted_text.enabled:
+        return who
+    agent = await store.authenticate(conn, token.strip(), svc.config.auth, svc.static_groups)
+    if agent is None or not agent.full_text or agent.token_id is None:
+        raise invalid_agent_token()
+    trace.get_current_span().set_attribute("pg_retrieve.agent_token.id", agent.token_id)
+    return replace(who, agent_token_id=agent.token_id)
+
+
 async def _oidc(svc: Service, conn: AsyncConnection[Any], token: str) -> Caller | None:
     assert svc.verifier is not None
     auth = svc.config.auth
@@ -156,7 +176,7 @@ async def caller(request: Request, svc: ServiceDep, conn: ConnDep) -> Caller:
     span = trace.get_current_span()
     span.set_attribute("enduser.id", str(found.principal_id))
     span.set_attribute("pg_retrieve.token.label", found.token_label)
-    return found
+    return await with_agent_token(svc, conn, found, request.headers)
 
 
 CallerDep = Annotated[Caller, Depends(caller)]
