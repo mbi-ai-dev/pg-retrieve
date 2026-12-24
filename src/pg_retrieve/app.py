@@ -1,8 +1,8 @@
 """The HTTP service: application factory, lifecycle and the service endpoints.
 
-`/health`, `/ready` (14.7) and `/info` (11.6); identity, collections and grants from
-`pg_retrieve.api.routes`. `/info` needs a caller; its parts per readable collection
-come with indexes.
+`/health`, `/ready` (14.7) and `/info` (11.6); the API under `<path_prefix>/v1` (11.1),
+with identity, collections and grants from `pg_retrieve.api.routes`. `/info` needs
+a caller; its index settings per readable collection are still missing.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from typing import Any
 
 import httpx
 import psycopg
-from fastapi import FastAPI
+from fastapi import APIRouter, FastAPI
 from fastapi.responses import JSONResponse
 from opentelemetry import context as otel_context
 from opentelemetry import trace
@@ -52,6 +52,8 @@ from pg_retrieve.telemetry import Telemetry, setup_logging, setup_telemetry
 log = logging.getLogger("pg_retrieve.app")
 access_log = logging.getLogger("pg_retrieve.access")
 
+API_VERSION = "v1"
+"""The major version of the HTTP API, in every path but the probes' and MCP's (11.1)."""
 READY_TIMEOUT_S = 2.0
 TRACE_HEADER = b"x-trace-id"
 
@@ -154,23 +156,25 @@ def create_app(
             if telemetry is None:
                 tel.shutdown()
 
+    base = f"{config.server.path_prefix}/{API_VERSION}"
     app = FastAPI(
         title="pg-retrieve",
         version=pg_retrieve.__version__,
         lifespan=lifespan,
+        openapi_url=f"{base}/openapi.json",
         docs_url=None,
         redoc_url=None,
     )
     app.add_middleware(TraceMiddleware, tracer=tel.tracer)
     errors.install(app)
-    app.include_router(indexes.early)  # .../index/documents
-    app.include_router(documents.router)  # before the routes ending in {name:path}
-    app.include_router(indexes.router)
-    app.include_router(registry_api.router)
-    app.include_router(search_api.router)
-    app.include_router(reading_api.router)
-    app.router.routes.append(Route(config.mcp.path, endpoint=mcp_endpoint))
-    app.include_router(router)
+    api = APIRouter(prefix=base)
+    api.include_router(indexes.early)  # .../index/documents
+    api.include_router(documents.router)  # before the routes ending in {name:path}
+    api.include_router(indexes.router)
+    api.include_router(registry_api.router)
+    api.include_router(search_api.router)
+    api.include_router(reading_api.router)
+    api.include_router(router)
 
     @app.get("/health")
     async def health() -> dict[str, str]:
@@ -187,9 +191,12 @@ def create_app(
             body["group_sources"] = svc.lookups.status()
         return JSONResponse(body, 200 if ok else 503)  # models never make it unready (14.7)
 
-    @app.get("/info")
+    @api.get("/info")
     async def info(svc: ServiceDep, _: CallerDep) -> dict[str, Any]:
         return {**_info(svc.config), "embedders": _embedder_status(svc)}
+
+    app.router.routes.append(Route(config.mcp.path, endpoint=mcp_endpoint))
+    app.include_router(api)
 
     return app
 

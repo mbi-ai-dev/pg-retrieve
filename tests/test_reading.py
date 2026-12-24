@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from helpers import Cli, h, token_for
+from helpers import HOST, Cli, h, token_for
 
 from pg_retrieve.documents import outline
 from pg_retrieve.documents.parse import split_frontmatter
@@ -296,7 +296,7 @@ MCP = {"accept": "application/json, text/event-stream", "mcp-protocol-version": 
 def tool(client: TestClient, token: str, name: str, **arguments: Any) -> dict[str, Any]:
     body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": {"name": name, "arguments": arguments}}  # fmt: skip
-    r = client.post("/mcp", json=body, headers={**MCP, **h(token)})
+    r = client.post(f"{HOST}/mcp", json=body, headers={**MCP, **h(token)})
     assert r.status_code == 200, r.text
     result: dict[str, Any] = r.json()["result"]
     return result
@@ -305,7 +305,7 @@ def tool(client: TestClient, token: str, name: str, **arguments: Any) -> dict[st
 @pytest.mark.db
 def test_mcp_reading_tools(client: TestClient, corpus: str) -> None:
     body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
-    names = {t["name"] for t in client.post("/mcp", json=body, headers={**MCP, **h(corpus)})
+    names = {t["name"] for t in client.post(f"{HOST}/mcp", json=body, headers={**MCP, **h(corpus)})
              .json()["result"]["tools"]}  # fmt: skip
     assert names == {"search", "list_collections", "list_documents", "outline",
                      "get_document", "get_chunk"}  # fmt: skip

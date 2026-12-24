@@ -14,6 +14,7 @@ import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
+from urllib.parse import urlsplit
 
 import anyio
 import httpx2
@@ -34,14 +35,19 @@ class StdioError(Exception):
 
 
 def settings(url: str | None, environ: dict[str, str] | os._Environ[str]) -> tuple[str, str]:
-    """The service URL (argument, else PG_RETRIEVE_URL) and the token (PG_RETRIEVE_TOKEN only)."""
+    """The scheme and host of the service URL (argument, else PG_RETRIEVE_URL) and the token
+    (PG_RETRIEVE_TOKEN only). The MCP path is a full one, so the URL's own path, the prefix
+    of the HTTP API, is not part of it (11.1)."""
     base = url or environ.get("PG_RETRIEVE_URL", "")
     token = environ.get("PG_RETRIEVE_TOKEN", "")
     if not base:
         raise StdioError("set PG_RETRIEVE_URL or --url to the service URL")
     if not token:
         raise StdioError("set PG_RETRIEVE_TOKEN to a pg-retrieve token")
-    return base.rstrip("/"), token
+    parts = urlsplit(base)
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        raise StdioError(f"not a service URL: {base}")
+    return f"{parts.scheme}://{parts.netloc}", token
 
 
 def trace_headers(environ: dict[str, str] | os._Environ[str]) -> dict[str, str]:

@@ -40,7 +40,9 @@ def main(argv: list[str] | None = None) -> int:
         "from --url or PG_RETRIEVE_URL, the token from PG_RETRIEVE_TOKEN.",
     )
     mcp.add_argument("--url", help="the service URL; default PG_RETRIEVE_URL")
-    mcp.add_argument("--path", default="/mcp", help="the MCP endpoint path (default /mcp)")
+    mcp.add_argument(
+        "--path", default="/mcp", help="the full path of the MCP endpoint (default /mcp)"
+    )
     auth_cli.add_parser(sub)
     ingest_cli.add_parser(sub)
     fill_cli.add_parser(sub)

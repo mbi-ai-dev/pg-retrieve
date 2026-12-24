@@ -5,7 +5,7 @@ from typing import Any
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
-from helpers import Cli, h, make_collection, token_for
+from helpers import HOST, Cli, h, make_collection, token_for
 from psycopg import sql
 
 pytestmark = pytest.mark.db
@@ -23,8 +23,8 @@ def test_no_token_is_401(client: TestClient, path: str) -> None:
 
 
 def test_probes_need_no_token(client: TestClient) -> None:
-    assert client.get("/health").status_code == 200
-    assert client.get("/ready").status_code == 200
+    assert client.get(f"{HOST}/health").status_code == 200
+    assert client.get(f"{HOST}/ready").status_code == 200
 
 
 def test_unknown_or_malformed_token_is_401(client: TestClient) -> None:
