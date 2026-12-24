@@ -1,6 +1,6 @@
 [project]
 name = "pg-retrieve"
-version = "0.3.0"
+version = "0.3.1"
 description = "Hybrid search over Markdown documents on PostgreSQL with pgvector"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]

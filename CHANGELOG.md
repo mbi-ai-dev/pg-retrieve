@@ -1,3 +1,9 @@
+## v0.3.1 (2026-12-24)
+
+### Fix
+
+- shorten embedding inputs over the model's limit
+
 ## v0.3.0 (2026-12-21)
 
 ### Feat
