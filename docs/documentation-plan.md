@@ -237,7 +237,7 @@ Facts found when the brief was recorded; nothing was changed because of them.
    top of `pg-retrieve-agent`. Resolved 2026-12-06: the web UI is `pg-retrieve-chat`
    (section 2).
 2. **Remotes.** `pg-retrieve` is public (moved to `mbi-ai-dev` on 2026-12-05); `pg-retrieve-delphi` and
-   `pg-retrieve-mbi` exist and are private. `pg-retrieve-agent`, `pg-retrieve-web`,
+   `pg-retrieve-mbi` exist and are private; `pg-retrieve-agent` is public (2026-12-24). `pg-retrieve-web`,
    `pg-retrieve-chat`, `pg-retrieve-docs` and `pg-retrieve-paper` do not exist yet.
 3. **`/ui/*` lives in the core.** The core serves its own `/ui/me` page and
    `/ui/config` (spec 1.12) for sign-in and personal tokens; the brief assigns `/ui/*`

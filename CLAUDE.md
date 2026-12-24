@@ -29,7 +29,8 @@ package, so that anyone can deploy just the hybrid search:
   deployment packages. `pg-retrieve-web` (planned): websites to Markdown, sitemap and
   conditional requests, sign-in by secret, never around bot protection.
   `pg-retrieve-inspire` (proposed): papers by INSPIRE query or id list. Spec 8.6.1.
-- **pg-retrieve-agent** (separate repository, planned): the general agent loop, using
+- **pg-retrieve-agent** (separate public repository, scaffolded 2026-12-24, spec in its
+  own `docs/spec.md`): the general agent loop, using
   the service through MCP and HTTP, with conversation state, context management and a
   rights-aware output guard. Offers the OpenAI Responses API (server-side state and
   tools, typed events) and Chat Completions for compatibility, with a bearer token.

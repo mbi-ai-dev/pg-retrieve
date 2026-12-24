@@ -5,9 +5,23 @@ part of the core**: the agent loop and the output guard belong to the general pa
 `pg-retrieve-agent`, the chat frontend to `pg-retrieve-chat` (split on 2026-11-29, spec
 8.6), both configured for DELPHI by `pg-retrieve-delphi`; only the public site is
 DELPHI-specific. Where the text below says "agent loop", read `pg-retrieve-agent`; where
-it says "frontend" or "AMALDI application", read `pg-retrieve-chat`. They are kept here until that repository exists,
+it says "frontend" or "AMALDI application", read `pg-retrieve-chat`. They are kept here
 because they set requirements on the core and on `pg-retrieve-delphi` (`docs/spec.md`
 section 8.6). Section 1 says which requirement lands where.
+
+**The agent now has its own specification** (2026-12-24): `docs/spec.md` in
+[pg-retrieve-agent](https://github.com/mbi-ai-dev/pg-retrieve-agent). For the agent loop,
+its API, tools, conversations, context rules, output guard and tracing, that document is
+authoritative; where these notes differ, it wins, and changes are made there. These notes
+remain the background, and the source for what it does not cover yet:
+
+- the attribution line for `cc-by` sources and its threshold, the header block of an
+  offered document, and the "values may differ" remark for preprints (section 2);
+- the `inspire(query)` tool and browsing the wiki (section 2);
+- recall tests at large context sizes (section 2, "Model");
+- the attributes of each span and event (section 4), of which the agent's spec names only
+  the main ones;
+- audience and access of the AMALDI deployment (section 5).
 
 ## 1. What this asks of pg-retrieve and its packages
 
@@ -246,6 +260,8 @@ section 8.6). Section 1 says which requirement lands where.
    pg-retrieve-wiki elements (`result` with a key); not needed for a first version.
 
 ## 4. Tracing the agent loop (decided 2026-11-29)
+
+The rules are in the agent's specification, section 12; this is the detail behind them.
 
 The core's rules apply (spec 15): OpenTelemetry with the GenAI conventions, ids and
 numbers by default, content only with capture switched on and only to an on-premises
