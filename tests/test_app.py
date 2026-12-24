@@ -6,6 +6,7 @@ from collections.abc import Iterator
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
+from helpers import HOST
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from psycopg import sql
@@ -46,7 +47,7 @@ def client(config: Config, telemetry: Telemetry, test_dsn: str) -> Iterator[Test
 
 
 def test_health_returns_a_trace_id(client: TestClient) -> None:
-    r = client.get("/health")
+    r = client.get(f"{HOST}/health")
     assert r.status_code == 200
     assert r.json() == {"status": "ok"}
     trace_id = r.headers["x-trace-id"]
@@ -55,7 +56,7 @@ def test_health_returns_a_trace_id(client: TestClient) -> None:
 
 
 def test_incoming_trace_is_continued(client: TestClient, spans: InMemorySpanExporter) -> None:
-    r = client.get("/health", headers={"traceparent": TRACEPARENT})
+    r = client.get(f"{HOST}/health", headers={"traceparent": TRACEPARENT})
     assert r.headers["x-trace-id"] == PARENT_TRACE
     (span,) = [s for s in spans.get_finished_spans() if s.name == "GET /health"]
     assert format(span.context.trace_id, "032x") == PARENT_TRACE
@@ -75,7 +76,7 @@ def test_unknown_route_is_not_named_by_its_path(
 
 
 def test_ready_after_start(client: TestClient) -> None:
-    r = client.get("/ready")
+    r = client.get(f"{HOST}/ready")
     assert r.status_code == 200
     assert r.json() == {"status": "ok", "database": "ok", "migrations": "ok", "models": "ok"}
 
@@ -84,7 +85,7 @@ def test_ready_reports_a_schema_behind(
     client: TestClient, conn: psycopg.Connection, schema: str
 ) -> None:
     conn.execute(sql.SQL("DELETE FROM {}.schema_migrations").format(sql.Identifier(schema)))
-    r = client.get("/ready")
+    r = client.get(f"{HOST}/ready")
     assert r.status_code == 503
     assert r.json()["migrations"] == "behind"
 
@@ -105,13 +106,13 @@ def test_info(
     schema: str,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    assert client.get("/info").status_code == 401
+    assert client.get("/v1/info").status_code == 401
     args = ["auth", "--dsn", test_dsn, "--schema", schema]
     assert cli.main([*args, "principal", "create", "eval"]) == 0
     capsys.readouterr()
     assert cli.main([*args, "token", "create", "eval", "--label", "eval"]) == 0
     token = capsys.readouterr().out.splitlines()[0]
-    body = client.get("/info", headers={"Authorization": f"Bearer {token}"}).json()
+    body = client.get("/v1/info", headers={"Authorization": f"Bearer {token}"}).json()
     assert body["config_hash"] == config.config_hash
     assert body["version"]
     assert body["telemetry"] == {"capture_content": False}
@@ -120,7 +121,9 @@ def test_info(
 
 def test_access_log_line(client: TestClient, capsys: pytest.CaptureFixture[str]) -> None:
     capsys.readouterr()
-    trace_id = client.get("/health", headers={"traceparent": TRACEPARENT}).headers["x-trace-id"]
+    trace_id = client.get(f"{HOST}/health", headers={"traceparent": TRACEPARENT}).headers[
+        "x-trace-id"
+    ]
     lines = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line]
     (access,) = [ln for ln in lines if ln["logger"] == "pg_retrieve.access"]
     assert access["route"] == "/health"

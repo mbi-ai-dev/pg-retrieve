@@ -313,10 +313,6 @@ The core comes first: v1 needs it implemented before anything else can be tested
 Verified facts go to `docs/cern-infrastructure.md`; decisions go to `docs/spec.md`
 (pg-retrieve-wiki decisions go to the pg-retrieve-wiki repository).
 
-- **API paths.** Decided 2026-12-23 (spec 11.1), not built: the HTTP API under `/v1`, the
-  deployment's `server.path_prefix` before it, `/mcp` and the probes outside both. Comes
-  in the same release as the next item. AMALDI's path layout is in
-  `docs/amaldi-agent-design-notes.md` section 5.
 - **One index per collection.** Built for v0.4.0 (spec section 3, migration `0002`). Left:
   the backup recipe in the manual, and before a database is upgraded, deleting its extra
   indexes with the old version.

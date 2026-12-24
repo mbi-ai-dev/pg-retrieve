@@ -9,6 +9,9 @@ from typing import Any
 from fastapi.testclient import TestClient
 
 Cli = Callable[..., str]
+HOST = "http://testserver"
+API = f"{HOST}/v1"
+"""What `client` puts before a path; the probes and MCP are outside it (docs/spec.md 11.1)."""
 
 
 def token_for(run_cli: Cli, subject: str, *extra: str) -> str:

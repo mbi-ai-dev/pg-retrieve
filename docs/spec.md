@@ -2620,7 +2620,8 @@ owns the text of a document, and metadata comes from the same job or through it.
   `/api/v1/search`. The service serves the prefixed paths itself, so a router forwards
   them unchanged, and links and the OpenAPI document are right.
   `mcp.path` is a full path of its own and does not take the prefix. `/health` and
-  `/ready` do not take it either: the platform probes the container directly.
+  `/ready` do not take it either: the platform probes the container directly. The
+  configuration is refused when `mcp.path` falls on a probe or inside the HTTP API.
 - **Client setting.** `PG_RETRIEVE_URL` is the service's address with the prefix and
   without the version (`https://search.example.org`, `https://example.org/api`); the
   client adds `/v1`. `pg-retrieve mcp` takes the host from it and `--path` as the full

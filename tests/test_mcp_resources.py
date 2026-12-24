@@ -7,7 +7,7 @@ from typing import Any
 import httpx2
 import pytest
 from fastapi.testclient import TestClient
-from helpers import Cli, h, token_for
+from helpers import HOST, Cli, h, token_for
 from mcp import Client
 from test_reading import COLL, LINES, OTHER, TEXT, corpus, line_of, put  # noqa: F401 (fixture)
 
@@ -18,7 +18,7 @@ MCP = {"accept": "application/json, text/event-stream", "mcp-protocol-version": 
 
 def rpc(client: TestClient, token: str, method: str, **params: Any) -> Any:
     body = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
-    r = client.post("/mcp", json=body, headers={**MCP, **h(token)})
+    r = client.post(f"{HOST}/mcp", json=body, headers={**MCP, **h(token)})
     assert r.status_code == 200, r.text
     return r.json()
 
@@ -92,6 +92,11 @@ def test_settings() -> None:
     assert mcp_stdio.settings(None, {"PG_RETRIEVE_URL": "https://x/", "PG_RETRIEVE_TOKEN": "t"}) \
         == ("https://x", "t")  # fmt: skip
     assert mcp_stdio.settings("https://y", {"PG_RETRIEVE_TOKEN": "t"}) == ("https://y", "t")
+    # the prefix belongs to the HTTP API; --path is the full path of the MCP endpoint
+    got = mcp_stdio.settings("https://y:8443/api/", {"PG_RETRIEVE_TOKEN": "t"})
+    assert got == ("https://y:8443", "t")
+    with pytest.raises(mcp_stdio.StdioError, match="not a service URL"):
+        mcp_stdio.settings("search.example.org", {"PG_RETRIEVE_TOKEN": "t"})
     with pytest.raises(mcp_stdio.StdioError, match="PG_RETRIEVE_TOKEN"):
         mcp_stdio.settings("https://y", {})
     with pytest.raises(mcp_stdio.StdioError, match="PG_RETRIEVE_URL"):

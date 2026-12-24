@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from helpers import Cli, h, token_for
+from helpers import HOST, Cli, h, token_for
 from test_search_legs import COLL, MODEL, corpus, embedders  # noqa: F401 (fixtures)
 
 from pg_retrieve.mcp_server import TOOLS, instructions
@@ -34,7 +34,7 @@ def rpc(
 ) -> Any:  # fmt: skip
     hd = {**HEADERS, **(h(token) if token else {}), **headers}
     body = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}
-    return client.post("/mcp", json=body, headers=hd)
+    return client.post(f"{HOST}/mcp", json=body, headers=hd)
 
 
 def call(client: TestClient, token: str, **arguments: Any) -> dict[str, Any]:

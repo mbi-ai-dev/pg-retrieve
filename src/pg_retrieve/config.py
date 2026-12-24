@@ -52,6 +52,7 @@ class ServerConfig(Section):
     host: str = "0.0.0.0"
     port: int = Field(8080, ge=1, le=65535)
     public_url: str = "http://localhost:8080"
+    path_prefix: str = Field("", pattern=r"^(/[A-Za-z0-9_-]+)*$")  # before /v1 (11.1)
     cors_origins: list[str] = []
     log_level: Literal["debug", "info", "warning", "error"] = "info"
     log_format: Literal["json", "text"] = "json"
@@ -505,6 +506,9 @@ class Config(Section):
 
     @model_validator(mode="after")
     def _references(self) -> Config:
+        api = f"{self.server.path_prefix}/v1"
+        if self.mcp.path in ("/", "/health", "/ready", api) or self.mcp.path.startswith(f"{api}/"):
+            raise ValueError(f"mcp.path: {self.mcp.path} is taken by the HTTP API or a probe")
         emb = self.index.defaults.embedding
         if emb is not None and emb not in self.models.embedding:
             raise ValueError(f"index.defaults.embedding: unknown model {emb!r}")

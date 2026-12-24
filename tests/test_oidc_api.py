@@ -7,7 +7,7 @@ from typing import Any
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
-from helpers import h
+from helpers import HOST, h
 from oidc_issuer import TestIssuer, issuer_config
 from psycopg import sql
 
@@ -122,15 +122,15 @@ def test_unreachable_issuer_is_503(client: TestClient, idp: TestIssuer) -> None:
     assert r.status_code == 503
     assert r.headers["retry-after"] == "60"
     assert r.json()["error"] == "issuer_unavailable"
-    ready = client.get("/ready").json()
+    ready = client.get(f"{HOST}/ready").json()
     assert ready["issuers"] == {"test": "unavailable"}
 
 
 def test_mcp_accepts_oidc_tokens(client: TestClient, idp: TestIssuer) -> None:
     body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
     headers = {**h(idp.token()), "Accept": "application/json, text/event-stream"}
-    r = client.post("/mcp", json=body, headers=headers)
+    r = client.post(f"{HOST}/mcp", json=body, headers=headers)
     assert r.status_code == 200, r.text
-    r = client.post("/mcp", json=body, headers={**headers, **h("a.b.c")})
+    r = client.post(f"{HOST}/mcp", json=body, headers={**headers, **h("a.b.c")})
     assert r.status_code == 401
     assert r.headers["www-authenticate"] == 'Bearer error="invalid_token"'

@@ -16,7 +16,7 @@ from typing import Any
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
-from helpers import Cli, token_for
+from helpers import API, Cli, token_for
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from psycopg import sql
@@ -132,7 +132,7 @@ def client(
         oidc_transport=oidc_transport,
         ldap_connect=ldap_connect,
     )
-    with TestClient(app) as c:
+    with TestClient(app, base_url=API) as c:
         yield c
     tel.shutdown()
 

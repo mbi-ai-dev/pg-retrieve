@@ -7,7 +7,7 @@ from typing import Any
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
-from helpers import h
+from helpers import HOST, h
 from oidc_issuer import TestIssuer, issuer_config
 from psycopg import sql
 from test_lookups import GROUPS, USERS, FakeDirectory, ldap_cfg
@@ -71,7 +71,7 @@ def test_ldap_groups_for_oidc_and_personal_tokens(
 
     ldap.down = True  # the last result serves while younger than lookup_stale_max
     assert groups(client.get("/me", headers=h(pgr)).json()) == expected
-    status = client.get("/ready").json()["group_sources"]["ldap:egroup"]
+    status = client.get(f"{HOST}/ready").json()["group_sources"]["ldap:egroup"]
     assert status["status"] == "failing"
     assert status["last_failure"]
 

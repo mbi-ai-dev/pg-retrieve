@@ -70,6 +70,7 @@ for _ in $(seq 1 30); do
     sleep 1
 done
 curl -fsS "$url/ready" >/dev/null || fail "/ready: $(curl -sS "$url/ready" || true)"
+curl -fsS "$url/v1/openapi.json" | grep -q '"/v1/search"' || fail "/v1/openapi.json"
 
 "$ENGINE" rm -f "$NAME" >/dev/null
 echo "image $IMAGE passed"

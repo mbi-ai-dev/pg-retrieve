@@ -24,7 +24,8 @@ class ClientError(Exception):
 
 
 class Client:
-    """The service at `url`, authenticated by `token`.
+    """The service at `url`, authenticated by `token`. `url` has the deployment's prefix, if
+    any, and not the API version, which is added here (11.1).
 
     `http` replaces the HTTP client, for tests; its base URL and headers are then set here.
     The client is safe to share between threads.
@@ -33,7 +34,7 @@ class Client:
     def __init__(self, url: str, token: str, http: httpx2.Client | None = None) -> None:
         self._own = http is None
         self._http = http or httpx2.Client(timeout=TIMEOUT_S)
-        self._http.base_url = httpx2.URL(url.rstrip("/") + "/")
+        self._http.base_url = httpx2.URL(url.rstrip("/") + "/v1/")
         self._http.headers["authorization"] = f"Bearer {token}"
 
     def close(self) -> None:
