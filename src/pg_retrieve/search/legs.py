@@ -64,6 +64,29 @@ async def _local(conn: AsyncConnection[Any], name: str, value: str | int) -> Non
 # lexical (13.4) ----------------------------------------------------------------------------
 
 
+async def _matching(
+    conn: AsyncConnection[Any], index: Index, candidates: sql.Composable, predicate: Predicate
+) -> tuple[sql.Composable, sql.Composable]:
+    """A `WITH` item and a source of matching chunks as `c`, to join with `_SERVED`.
+
+    The planner expects about one row from that join and would test every chunk of the
+    index, reading each tsvector, instead of using the GIN index. Without a filter the
+    matches are therefore collected first, with sequential scans disabled, as it does not
+    count that reading in their cost either. A filter is better applied first, which the
+    plain join does (13.4)."""
+    match = sql.SQL("c.index_id = {} AND c.tsv @@ {}").format(sql.Literal(index.id), candidates)
+    if predicate.active:
+        return sql.SQL(""), sql.SQL("chunks c" + _SERVED + " WHERE {}").format(match)
+    await _local(conn, "enable_seqscan", "off")  # for this leg's transaction
+    return (
+        sql.SQL(
+            "matching AS MATERIALIZED (SELECT c.id, c.chunk_id, c.document_id, c.index_id,"
+            " c.doc_version, c.tsv, c.lex_len FROM chunks c WHERE {}), "
+        ).format(match),
+        sql.SQL("matching c" + _SERVED + " WHERE true"),
+    )
+
+
 async def lexical(
     conn: AsyncConnection[Any],
     config: Config,
@@ -81,17 +104,19 @@ async def lexical(
             return await _bm25(conn, config, index, query, predicate, k, st)
         # no statistics yet (6.5): ts_rank_cd stands in, and says so
         notes.append("bm25 statistics are not available yet; ranked with ts_rank_cd")
+    matching, source = await _matching(conn, index, query.candidates, predicate)
     cur = await conn.execute(
         sql.SQL(
-            "SELECT c.id, c.chunk_id, c.document_id, ts_rank_cd(c.tsv, {score}) AS score"
-            " FROM chunks c" + _SERVED + " WHERE c.index_id = {index} AND numnode({score}) > 0"
-            " AND c.tsv @@ {candidates} AND {filter}"
-            " ORDER BY score DESC, c.chunk_id LIMIT {k}"
+            "WITH {matching}ranked AS (SELECT c.id, c.chunk_id, c.document_id,"
+            " ts_rank_cd(c.tsv, {score}) AS score FROM {source}"
+            " AND numnode({score}) > 0 AND {filter})"
+            " SELECT id, chunk_id, document_id, score FROM ranked"
+            " ORDER BY score DESC, chunk_id LIMIT {k}"
         ).format(
-            index=sql.Literal(index.id),
+            matching=matching,
+            source=source,
             k=sql.Literal(k),
             score=query.score,
-            candidates=query.candidates,
             filter=predicate.sql,
         )
     )
@@ -141,12 +166,12 @@ async def _bm25(
         )
         for lx, df in terms
     )
+    matching, source = await _matching(conn, index, candidates, predicate)
     cur = await conn.execute(
         sql.SQL(
-            "WITH idf(lexeme, idf) AS (VALUES {idf}),"
-            " cand AS MATERIALIZED (SELECT c.id, c.chunk_id, c.document_id, c.tsv, c.lex_len"
-            " FROM chunks c" + _SERVED + " WHERE c.index_id = {index}"
-            " AND c.tsv @@ {candidates} AND {filter}{preorder})"
+            "WITH idf(lexeme, idf) AS (VALUES {idf}), {matching}"
+            "cand AS MATERIALIZED (SELECT c.id, c.chunk_id, c.document_id, c.tsv, c.lex_len"
+            " FROM {source} AND {filter}{preorder})"
             " SELECT cand.id, cand.chunk_id, cand.document_id,"
             " sum(idf.idf * x.tf * ({k1} + 1)"
             " / (x.tf + {k1} * (1 - {b} + {b} * cand.lex_len / {avg}))) AS score"
@@ -157,8 +182,8 @@ async def _bm25(
             " ORDER BY score DESC, cand.chunk_id LIMIT {k}"
         ).format(
             idf=idf,
-            index=sql.Literal(index.id),
-            candidates=candidates,
+            matching=matching,
+            source=source,
             filter=predicate.sql,
             preorder=preorder,
             k1=sql.Literal(cfg.k1),

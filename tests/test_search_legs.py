@@ -236,6 +236,25 @@ def test_filters(client: TestClient, corpus: str) -> None:
         assert info.value.status == 422, bad
 
 
+@pytest.mark.parametrize("ranker", ["ts_rank_cd", "bm25"])
+def test_both_query_shapes_rank_alike(client: TestClient, corpus: str, ranker: str) -> None:
+    """Without a filter the lexical leg collects its matches first (13.4)."""
+    client.post(f"/collections/{COLL}/index:refresh-stats", headers=h(corpus))
+    put(client, corpus, "charm", "# Quarkonia\n\nBottomonium lifetime.\n", {"year": 1997})
+    everything = {"year": {"from": 1900}}
+
+    def hits(query: str, **kw: Any) -> list[tuple[str, float]]:
+        r = search(client, corpus, query=query, mode="lex", lex_ranker=ranker, explain=True, **kw)
+        assert r.status_code == 200, r.text
+        assert all(x["scores"]["lex_ranker"] == ranker for x in r.json()["hits"])
+        return [(x["chunk_id"], x["scores"]["lex"]) for x in r.json()["hits"]]
+
+    for query in ("lifetime", "charm lifetime peak", '"b lifetime"', "lifetime -charm", "the"):
+        assert hits(query) == hits(query, filters=everything), query
+    assert len(hits("charm lifetime peak")) > 1
+    assert hits("bottomonium") == []  # the new version is not served yet, in either shape
+
+
 def test_only_the_served_version_is_searched(client: TestClient, corpus: str) -> None:
     put(client, corpus, "charm", "# Quarkonia\n\nA new text about bottomonium.\n", {"year": 1997})
     # the index keeps serving the old version until the new one has vectors
