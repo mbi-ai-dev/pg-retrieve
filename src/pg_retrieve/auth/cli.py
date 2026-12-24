@@ -45,6 +45,11 @@ def add_parser(sub: Any) -> None:
     t.add_argument("--days", type=int, help="expiry in days (default auth.token_default_days)")
     t.add_argument("--ceiling", choices=ROLES, help="role ceiling")
     t.add_argument("--pattern", help="collection pattern, a name or prefix/*")
+    t.add_argument(
+        "--full-text",
+        action="store_true",
+        help="may read restricted text in full, in the collections the principal can read",
+    )
 
     g = cmd.add_parser("group", help="add or remove a static group member")
     g.add_argument("action", choices=["add", "remove"])
@@ -113,8 +118,9 @@ async def _dispatch(conn: AsyncConnection[Any], args: argparse.Namespace, config
                 expires_in_days=args.days,
                 role_ceiling=Role.parse(args.ceiling) if args.ceiling else None,
                 collection_pattern=args.pattern,
+                full_text=args.full_text,
             )
-            await _audit(conn, "token.create", str(new.id))
+            await _audit(conn, "token.create", str(new.id), full_text=args.full_text)
             return f"{new.token}\n(id {new.id}, expires {new.expires_at:%Y-%m-%d})"
         case "group":
             if args.action == "add":
@@ -144,5 +150,8 @@ async def _dispatch(conn: AsyncConnection[Any], args: argparse.Namespace, config
     raise ValueError(f"unknown command {args.auth_command}")
 
 
-async def _audit(conn: AsyncConnection[Any], action: str, object_id: str) -> None:
-    await store.audit(conn, None, action, "ok", object_id=object_id, detail={"via": "cli"})
+async def _audit(
+    conn: AsyncConnection[Any], action: str, object_id: str, *, full_text: bool = False
+) -> None:
+    detail: dict[str, Any] = {"via": "cli", **({"full_text": True} if full_text else {})}
+    await store.audit(conn, None, action, "ok", object_id=object_id, detail=detail)

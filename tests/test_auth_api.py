@@ -84,6 +84,56 @@ def test_token_expiry_is_bounded(client: TestClient, run_cli: Cli) -> None:
     assert r.status_code == 422
 
 
+# the full_text property (1.13) ---------------------------------------------------------------
+
+
+def test_full_text_token_from_the_cli(client: TestClient, run_cli: Cli, root: str) -> None:
+    make_collection(client, root, "delphi/notes")
+    agent = token_for(run_cli, "agent", "--full-text")
+    me = client.get("/me", headers=h(agent)).json()
+    assert me["token"]["full_text"] is True
+    assert me["collections"] == []  # it adds no collection
+    (listed,) = client.get("/me/tokens", headers=h(agent)).json()["tokens"]
+    assert listed["full_text"] is True
+
+
+def test_full_text_token_over_http_needs_a_service_admin(
+    client: TestClient, run_cli: Cli, root: str, conn: psycopg.Connection, schema: str
+) -> None:
+    body = {"label": "agent", "full_text": True}
+    ann = token_for(run_cli, "ann")
+    holder = token_for(run_cli, "ann", "--full-text")  # carrying it is not enough to pass it on
+    scoped = token_for(run_cli, "root", "--pattern", "delphi/*")
+    for token in (ann, holder, scoped):
+        r = client.post("/me/tokens", json=body, headers=h(token))
+        assert r.status_code == 403, r.text
+
+    r = client.post("/me/tokens", json={**body, "role_ceiling": "read"}, headers=h(root))
+    assert r.status_code == 201
+    assert r.json()["full_text"] is True
+    me = client.get("/me", headers=h(r.json()["token"])).json()
+    assert me["token"]["full_text"] is True
+    assert me["service_admin"] is False
+
+    rows = conn.execute(
+        sql.SQL(
+            "SELECT outcome, detail FROM {}.audit"
+            " WHERE action = 'token.create' AND principal_id IS NOT NULL ORDER BY id"
+        ).format(sql.Identifier(schema))
+    ).fetchall()
+    assert rows == [("denied", None), ("denied", None), ("ok", {"full_text": True})]
+
+
+def test_other_tokens_do_not_mention_full_text(client: TestClient, run_cli: Cli) -> None:
+    ann = token_for(run_cli, "ann")
+    r = client.post("/me/tokens", json={"label": "plain"}, headers=h(ann))
+    assert "full_text" not in r.json()
+    assert "full_text" not in client.get("/me", headers=h(ann)).json()["token"]
+    tokens = client.get("/me/tokens", headers=h(ann)).json()["tokens"]
+    assert len(tokens) == 2
+    assert all("full_text" not in t for t in tokens)
+
+
 # collections and visibility ---------------------------------------------------------------
 
 

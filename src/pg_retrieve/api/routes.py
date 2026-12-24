@@ -60,6 +60,7 @@ async def me(who: CallerDep, conn: ConnDep) -> dict[str, Any]:
             "label": who.token_label,
             "role_ceiling": str(who.role_ceiling) if who.role_ceiling else None,
             "collection_pattern": who.collection_pattern,
+            **({"full_text": True} if who.full_text else {}),
         },
         "collections": [{"name": n, "role": str(r)} for n, (_, r) in visible.items()],
     }
@@ -70,6 +71,7 @@ class TokenRequest(Body):
     expires_in_days: int | None = None
     role_ceiling: RoleName | None = None
     collection_pattern: str | None = None
+    full_text: bool = False  # only for service administrators (1.13)
 
     @field_validator("collection_pattern")
     @classmethod
@@ -95,6 +97,10 @@ async def create_token(
     body: TokenRequest, who: CallerDep, conn: ConnDep, svc: ServiceDep
 ) -> dict[str, Any]:
     _unrestricted(who)
+    if body.full_text and not who.service_admin:
+        await audit_denied(svc, who, "token.create")
+        raise forbidden("only a service administrator may create a full_text token")
+    full_text = {"full_text": True} if body.full_text else {}
     try:
         new = await store.create_token(
             conn,
@@ -104,10 +110,14 @@ async def create_token(
             expires_in_days=body.expires_in_days,
             role_ceiling=Role.parse(body.role_ceiling) if body.role_ceiling else None,
             collection_pattern=body.collection_pattern,
+            full_text=body.full_text,
         )
     except store.AuthError as exc:
         raise ApiError(422, "invalid", str(exc)) from exc
-    await store.audit(conn, who.principal_id, "token.create", "ok", object_id=str(new.id))
+    await store.audit(
+        conn, who.principal_id, "token.create", "ok", object_id=str(new.id),
+        detail=full_text or None,
+    )  # fmt: skip
     return {
         "id": new.id,
         "token": new.token,
@@ -115,6 +125,7 @@ async def create_token(
         "expires_at": new.expires_at,
         "role_ceiling": body.role_ceiling,
         "collection_pattern": body.collection_pattern,
+        **full_text,
     }
 
 
