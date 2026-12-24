@@ -2374,6 +2374,12 @@ Rules:
   the index's model (10.3), which then embeds them through the queue; otherwise it is
   rejected (422), because nothing would ever complete them.
 
+**In a batch system (2026-12-24).** `deploy/slurm-worker` runs the worker below as one
+SLURM job in Singularity containers: it starts the model server, checks its vectors, and
+rebuilds and fills the named collections in turn, then exits. The job starts each rebuild
+itself (`fill: "none"`, 3.5), so waiting in the queue does not degrade search; its token
+therefore needs `admin` on those collections.
+
 **The worker command (decided 2026-12-05, when building the GPU worker).** `pg-retrieve
 fill <collection>` is the embedding worker of 1.6: an API client that fills a
 collection's index with vectors made by a model server next to it, usually vLLM on a GPU host (14.3).
