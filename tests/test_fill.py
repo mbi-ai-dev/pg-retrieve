@@ -72,6 +72,7 @@ class ModelServer:
     def __init__(self, name: str = "qwen-embed", dim: int = DIM) -> None:
         self.name = name
         self.dim = dim
+        self.limit = 100_000  # characters per input
         self.inputs: list[str] = []
         self.asked: set[str] = set()  # model names in embedding requests
 
@@ -80,6 +81,9 @@ class ModelServer:
             return httpx.Response(200, json={"data": [{"id": self.name}]})
         body = json.loads(request.content)
         self.asked.add(body["model"])
+        if any(len(t) > self.limit for t in body["input"]):
+            message = "This model's maximum context length is 2048 tokens."
+            return httpx.Response(400, json={"error": {"message": message}})
         self.inputs += body["input"]
         data = [
             {"index": i, "embedding": ([3.0, 4.0] + [0.0] * self.dim)[: self.dim]}
@@ -191,6 +195,22 @@ def test_fill_new_index_and_server_chunks(
     # the index serves search once ready, with vectors from the worker
     r = client.put(f"{BASE}/indexes/q/status", json={"status": "ready"}, headers=h(root))
     assert r.status_code == 200, r.text
+
+
+def test_too_long_chunks_are_shortened_and_counted(
+    client: TestClient, writer: Client, root: str, db: psycopg.Connection
+) -> None:
+    put(client, writer, "long", TEXT, fill="none")
+    put(client, writer, "small", SMALL, fill="none")
+    new_index(client, root, "q", embedding="worker", fill="none")
+    server = ModelServer()
+    server.limit = 1500
+    report, log = run_fill(writer, target_of(writer, COLL, "q", None), server)
+    assert (report.filled, report.failed) == (2, 0), log
+    assert report.truncated > 0
+    assert f"filled long (ready, {report.truncated} truncated)" in log
+    assert "filled small (ready)" in log
+    assert writer.get_index(COLL, "q")["truncated_chunks"] == report.truncated
 
 
 def test_checks_before_work(client: TestClient, writer: Client, root: str) -> None:

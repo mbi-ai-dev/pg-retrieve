@@ -23,6 +23,7 @@ from pg_retrieve.client.fill import FillError, Target, target_of
 from pg_retrieve.client.http import Client, ClientError
 from pg_retrieve.config import EndpointConfig
 from pg_retrieve.documents.parse import split_frontmatter
+from pg_retrieve.embedding.documents import embed_documents
 from pg_retrieve.embedding.errors import EmbeddingError
 from pg_retrieve.embedding.inputs import embedding_input
 from pg_retrieve.embedding.openai import Endpoint, OpenAIEmbedder
@@ -171,6 +172,16 @@ async def check(
     if not picked:
         raise CheckError(f"index {target.index} has no documents to sample")
     texts = [s.text for s in picked]
+    size = target.model.batch_size
+    try:
+        parts = await asyncio.gather(
+            *(embed_documents(embedder, texts[i : i + size]) for i in range(0, len(texts), size))
+        )
+    except EmbeddingError as exc:
+        raise CheckError(f"model server: {exc}") from exc
+    worker = [e.vector for part in parts for e in part]
+    # both servers get the same strings, so a shortened input is sent as shortened
+    texts = [e.sent for part in parts for e in part]
     service: list[list[float]] = []
     service_model = ""
     for i in range(0, len(texts), REQUEST):
@@ -179,14 +190,6 @@ async def check(
         )
         service += got["vectors"]
         service_model = str(got["model"])
-    size = target.model.batch_size
-    try:
-        parts = await asyncio.gather(
-            *(embedder.embed(texts[i : i + size]) for i in range(0, len(texts), size))
-        )
-    except EmbeddingError as exc:
-        raise CheckError(f"model server: {exc}") from exc
-    worker = [v for part in parts for v in part]
     cos = [_cosine(a, b) for a, b in zip(service, worker, strict=True)]
 
     def stats(kind: str) -> dict[str, float]:

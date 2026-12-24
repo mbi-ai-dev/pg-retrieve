@@ -288,6 +288,7 @@ class ChunkIn(Body):
     heading_path: list[str] = []
     text: str
     vector: list[float] | None = None
+    truncated: bool = False  # the vector is of a shortened input (12.8)
 
 
 class BatchRequest(Body):
@@ -321,7 +322,9 @@ async def post_chunks(
     if row is None:
         raise not_found("document")
     chunks = [
-        fill.PostedChunk(c.seq, c.char_start, c.char_end, c.part, c.heading_path, c.text, c.vector)
+        fill.PostedChunk(
+            c.seq, c.char_start, c.char_end, c.part, c.heading_path, c.text, c.vector, c.truncated
+        )
         for c in body.chunks
     ]
     try:

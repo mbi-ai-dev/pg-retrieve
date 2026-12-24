@@ -13,7 +13,8 @@ import pytest
 
 from pg_retrieve import embedding
 from pg_retrieve.config import Config, EmbeddingModel, EndpointConfig
-from pg_retrieve.embedding import EmbeddingError, PermanentEmbeddingError
+from pg_retrieve.embedding import EmbeddingError, InputTooLongError, PermanentEmbeddingError
+from pg_retrieve.embedding.documents import embed_documents
 from pg_retrieve.embedding.openai import Endpoint, OpenAIEmbedder
 
 SPEC: dict[str, Any] = {
@@ -152,3 +153,48 @@ def test_build_reads_the_secret_and_shares_endpoints() -> None:
     assert a.endpoint.client.headers["authorization"] == "Bearer from-env"
     run(embedding.close(built))
     assert a.endpoint.client.is_closed
+
+
+VLLM = "This model's maximum context length is 2048 tokens. However, your prompt contains 2049"
+LITELLM = "litellm.ContextWindowExceededError: litellm.BadRequestError: " + "x" * 300
+
+
+def limited(limit: int, seen: list[list[str]], message: str = VLLM) -> Handler:
+    """An endpoint that takes at most `limit` characters per input."""
+
+    def handler(r: httpx.Request) -> httpx.Response:
+        texts = json.loads(r.content)["input"]
+        seen.append(texts)
+        if any(len(t) > limit for t in texts):
+            return httpx.Response(400, json={"error": {"message": message}})
+        data = [{"index": i, "embedding": [float(len(t)), 1.0, 0.0]} for i, t in enumerate(texts)]
+        return httpx.Response(200, json={"data": data})
+
+    return handler
+
+
+@pytest.mark.parametrize("message", [VLLM, LITELLM])
+def test_too_long_inputs_are_shortened_alone(message: str) -> None:
+    seen: list[list[str]] = []
+    e = embedder(limited(100, seen, message), normalise=False, max_input_tokens=100)
+    texts = ["a" * 10, "b" * 100, "c" * 5000, "d" * 101, "e" * 20]
+    out = run(embed_documents(e, texts))
+    assert [o.truncated for o in out] == [False, False, True, True, False]
+    assert [o.vector[0] for o in out] == [len(o.sent) for o in out]
+    for o, t in zip(out, texts, strict=True):
+        assert t.startswith(o.sent)
+        assert o.sent == t or 80 <= len(o.sent) <= 100  # no more is cut than needed
+    assert len(seen) < 20
+
+
+def test_other_errors_are_not_taken_for_length() -> None:
+    def refuse(r: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json={"error": {"message": "unknown model"}})
+
+    with pytest.raises(PermanentEmbeddingError) as info:
+        run(embed_documents(embedder(refuse), ["a", "b"]))
+    assert not isinstance(info.value, InputTooLongError)
+    seen: list[list[str]] = []
+    with pytest.raises(InputTooLongError):  # refused at any length: gives up
+        run(embed_documents(embedder(limited(-1, seen)), ["a" * 3000]))
+    assert len(seen) < 20

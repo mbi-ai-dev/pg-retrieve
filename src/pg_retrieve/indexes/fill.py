@@ -122,6 +122,34 @@ async def chunk_document(conn: AsyncConnection[Any], index: Index, doc: Doc) -> 
     return len(chunks)
 
 
+async def insert_vectors(
+    conn: AsyncConnection[Any],
+    index: Index,
+    document_id: int,
+    rows: list[tuple[int, list[float], bool]],
+) -> None:
+    """Store `(chunk row id, vector, truncated)`. A chunk that has a vector keeps it, so
+    a truncated one is counted once, with the vector that is stored (12.8)."""
+    insert = sql.SQL(
+        "INSERT INTO {} (chunk_row_id, embedding) VALUES (%s, %s::real[]) ON CONFLICT DO NOTHING"
+    ).format(index.vector_table)
+    truncated = 0
+    async with conn.cursor() as cur:
+        whole = [(row_id, v) for row_id, v, cut in rows if not cut]
+        if whole:
+            await cur.executemany(insert, whole)
+        for row_id, v, cut in rows:
+            if cut:
+                await cur.execute(insert, (row_id, v))
+                truncated += cur.rowcount
+    if truncated:
+        await conn.execute(
+            "UPDATE document_index_state SET truncated = truncated + %s"
+            " WHERE document_id = %s AND index_id = %s",
+            (truncated, document_id, index.id),
+        )
+
+
 # state and the served version (9.3, 10.3) --------------------------------------------------
 
 
@@ -288,6 +316,7 @@ class PostedChunk:
     heading_path: list[str]
     text: str
     vector: list[float] | None
+    truncated: bool = False
 
 
 async def post_batch(
@@ -356,13 +385,7 @@ async def post_batch(
             conflicts.append(c.seq)
             continue
         if c.vector is not None:
-            await conn.execute(
-                sql.SQL(
-                    "INSERT INTO {} (chunk_row_id, embedding) VALUES (%s, %s::real[])"
-                    " ON CONFLICT DO NOTHING"
-                ).format(index.vector_table),
-                (stored["id"], c.vector),
-            )
+            await insert_vectors(conn, index, doc.id, [(stored["id"], c.vector, c.truncated)])
     if conflicts:
         raise IndexingError(
             409, "chunk_conflict", "chunks differ from the stored ones", seqs=conflicts
@@ -396,6 +419,8 @@ def _check_batch(index: Index, doc: Doc, n_chunks: int, chunks: list[PostedChunk
             problems.append(f"{where}: offsets must lie within the document")
         if c.part not in ("text", "table"):
             problems.append(f"{where}: part must be text or table")
+        if c.truncated and c.vector is None:
+            problems.append(f"{where}: truncated is said of a vector, and there is none")
         if c.vector is not None:
             if index.embed_dim is None:
                 problems.append(f"{where}: a lexical-only index takes no vectors")
