@@ -6,13 +6,14 @@ import base64
 from dataclasses import dataclass, field
 from typing import Any
 
-from psycopg import AsyncConnection, errors
+from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from pg_retrieve import profiles
 from pg_retrieve.auth import store as auth_store
 from pg_retrieve.client.hashing import content_hash, normalise_text, payload_hash
+from pg_retrieve.documents import aliases as alias_store
 from pg_retrieve.documents import outline
 from pg_retrieve.documents.parse import count_lines, split_frontmatter, title_of
 
@@ -106,7 +107,7 @@ async def put(
 
     cur = await conn.execute(
         "SELECT id, version, metadata_hash FROM documents"
-        " WHERE collection_id = %s AND doc_id = %s FOR UPDATE",
+        " WHERE collection_id = %s AND doc_id = %s FOR NO KEY UPDATE",
         (collection_id, doc_id),
     )
     existing = await cur.fetchone()
@@ -126,10 +127,8 @@ async def put(
     problems = derived.problems + given.problems
     if req.pages is not None:
         problems += _check_pages(req.pages, len(text))
-    aliases = sorted(derived.aliases | given.aliases)
-    problems += await _alias_conflicts(
-        conn, collection_id, existing[0] if existing else None, aliases
-    )
+    held = await alias_store.holders(conn, collection_id, given.aliases)
+    problems += _taken({a: d for a, (_, d) in held.items() if d != doc_id})
     if problems:
         raise DocumentError(422, "invalid_document", "the document was rejected", problems=problems)
 
@@ -176,18 +175,13 @@ async def put(
     stored = await cur.fetchone()
     assert stored is not None
     document_id = int(stored[0])
-    await conn.execute("DELETE FROM document_aliases WHERE document_id = %s", (document_id,))
-    try:
-        async with conn.cursor() as c:
-            await c.executemany(
-                "INSERT INTO document_aliases (document_id, collection_id, scheme, value)"
-                " VALUES (%s, %s, %s, %s)",
-                [(document_id, collection_id, s, v) for s, v in aliases],
-            )
-    except errors.UniqueViolation as exc:  # a concurrent write took the alias
+    conflicts, skipped = await alias_store.assign(
+        conn, collection_id, document_id, given.aliases, derived.aliases
+    )
+    if conflicts:  # a concurrent write took one since the check above
         raise DocumentError(
-            422, "invalid_document", "alias conflict", problems=["an alias is taken"]
-        ) from exc
+            422, "invalid_document", "the document was rejected", problems=_taken(conflicts)
+        )
     await _change(conn, collection_id, doc_id, version, "put")
     await auth_store.audit(
         conn, principal_id, "document.put", "ok", object_id=doc_id, detail={"version": version}
@@ -200,27 +194,12 @@ async def put(
         metadata_hash,
         changed=True,
         created=existing is None,
-        warnings=parsed.warnings,
+        warnings=parsed.warnings + [f"{p}; stored without it" for p in _taken(skipped)],
     )
 
 
-async def _alias_conflicts(
-    conn: AsyncConnection[Any],
-    collection_id: int,
-    document_id: int | None,
-    aliases: list[tuple[str, str]],
-) -> list[str]:
-    if not aliases:
-        return []
-    cur = await conn.execute(
-        "SELECT a.scheme, a.value, d.doc_id FROM document_aliases a"
-        " JOIN documents d ON d.id = a.document_id"
-        " JOIN unnest(%s::text[], %s::text[]) AS x(scheme, value)"
-        "   ON x.scheme = a.scheme AND x.value = a.value"
-        " WHERE a.collection_id = %s AND a.document_id IS DISTINCT FROM %s",
-        ([s for s, _ in aliases], [v for _, v in aliases], collection_id, document_id),
-    )
-    return [f"alias {s}:{v} is held by {d}" for s, v, d in await cur.fetchall()]
+def _taken(held: dict[alias_store.Alias, str]) -> list[str]:
+    return [f"alias {alias_store.name(a)} is held by {d}" for a, d in sorted(held.items())]
 
 
 async def _change(
@@ -253,6 +232,12 @@ async def find(conn: AsyncConnection[Any], collection_id: int, ref: str) -> dict
             row = await cur.fetchone()
         if row is None:
             return None
+        await cur.execute(
+            "SELECT scheme || ':' || value AS alias FROM skipped_aliases"
+            " WHERE document_id = %s ORDER BY 1",
+            (row["id"],),
+        )
+        row["skipped_aliases"] = [r["alias"] for r in await cur.fetchall()]
         await cur.execute(
             "SELECT scheme || ':' || value AS alias FROM document_aliases"
             " WHERE document_id = %s ORDER BY 1",
@@ -300,7 +285,8 @@ async def delete(
     if_match: str | None,
 ) -> None:
     cur = await conn.execute(
-        "SELECT id, version FROM documents WHERE collection_id = %s AND doc_id = %s FOR UPDATE",
+        "SELECT id, version FROM documents WHERE collection_id = %s AND doc_id = %s"
+        " FOR NO KEY UPDATE",
         (collection_id, doc_id),
     )
     row = await cur.fetchone()
@@ -308,8 +294,10 @@ async def delete(
         raise DocumentError(404, "not_found", "document not found")
     if if_match is not None and if_match != row[1]:
         raise DocumentError(409, "version_mismatch", "the document has changed", version=row[1])
+    released = await alias_store.release(conn, collection_id, [row[0]])
     await _hold_index(conn, collection_id)
     await conn.execute("DELETE FROM documents WHERE id = %s", (row[0],))
+    await alias_store.hand_over(conn, collection_id, released)
     await _change(conn, collection_id, doc_id, None, "delete")
     await auth_store.audit(conn, principal_id, "document.delete", "ok", object_id=doc_id)
 
@@ -345,16 +333,16 @@ async def delete_many(
             count=len(present),
             total=total,
         )
-    await conn.execute(
-        "SELECT 1 FROM documents WHERE collection_id = %s AND doc_id = ANY(%s)"
-        " ORDER BY id FOR UPDATE",
+    cur = await conn.execute(
+        "SELECT id FROM documents WHERE collection_id = %s AND doc_id = ANY(%s)"
+        " ORDER BY id FOR NO KEY UPDATE",
         (collection_id, present),
     )
+    ids = [int(r[0]) for r in await cur.fetchall()]
+    released = await alias_store.release(conn, collection_id, ids)
     await _hold_index(conn, collection_id)
-    await conn.execute(
-        "DELETE FROM documents WHERE collection_id = %s AND doc_id = ANY(%s)",
-        (collection_id, present),
-    )
+    await conn.execute("DELETE FROM documents WHERE id = ANY(%s)", (ids,))
+    await alias_store.hand_over(conn, collection_id, released)
     for doc_id in present:
         await _change(conn, collection_id, doc_id, None, "delete")
     await auth_store.audit(
@@ -412,12 +400,16 @@ async def changes(
 
 async def rederive(
     conn: AsyncConnection[Any], collection_id: int, profile: dict[str, Any]
-) -> list[str]:
+) -> tuple[list[str], list[str]]:
     """Recompute fields and profile aliases of every document under a new profile.
 
-    Returns the problems; when there are none, the new values are written. Aliases given
-    in a payload are kept (re-normalised by the new profile's schemes).
+    Returns problems and warnings; when there are no problems, the new values are written.
+    Aliases given in a payload are kept (re-normalised by the new profile's schemes).
     """
+    await conn.execute(  # in the order of delete_many, before reading them
+        "SELECT 1 FROM documents WHERE collection_id = %s ORDER BY id FOR NO KEY UPDATE",
+        (collection_id,),
+    )
     async with conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(
             "SELECT d.id, d.doc_id, d.metadata, d.given_aliases FROM documents d"
@@ -426,33 +418,31 @@ async def rederive(
         )
         docs = list(await cur.fetchall())
     problems: list[str] = []
-    new: dict[int, tuple[dict[str, Any], dict[str, list[str]], set[tuple[str, str]]]] = {}
-    holders: dict[tuple[str, str], str] = {}
+    fields: list[tuple[Jsonb, Jsonb, int]] = []
+    given: dict[int, set[alias_store.Alias]] = {}
+    from_metadata: dict[int, set[alias_store.Alias]] = {}
+    names = {int(d["id"]): str(d["doc_id"]) for d in docs}
     for doc in docs:
-        given = list(doc["given_aliases"])
         derived = profiles.derive(profile, doc["metadata"])
-        extra = profiles.payload_aliases(profile, given)
+        extra = profiles.payload_aliases(profile, list(doc["given_aliases"]))
         problems += [f"{doc['doc_id']}: {p}" for p in derived.problems + extra.problems]
-        aliases = derived.aliases | extra.aliases
-        for alias in aliases:
-            other = holders.setdefault(alias, doc["doc_id"])
-            if other != doc["doc_id"]:
-                problems.append(
-                    f"alias {alias[0]}:{alias[1]} would be held by {other} and {doc['doc_id']}"
-                )
-        new[doc["id"]] = (derived.fields, derived.person_keys, aliases)
+        fields.append((Jsonb(derived.fields), Jsonb(derived.person_keys), doc["id"]))
+        given[doc["id"]] = extra.aliases
+        from_metadata[doc["id"]] = derived.aliases
     if problems:
-        return problems
-    for document_id, (fields, keys, aliases) in new.items():
-        await conn.execute(
-            "UPDATE documents SET fields = %s, person_keys = %s WHERE id = %s",
-            (Jsonb(fields), Jsonb(keys), document_id),
+        return problems, []
+    clashes, skipped = await alias_store.reassign(conn, collection_id, given, from_metadata)
+    if clashes:
+        return [
+            f"alias {alias_store.name(a)} would be held by {' and '.join(names[i] for i in ids)}"
+            for a, ids in sorted(clashes.items())
+        ], []
+    async with conn.cursor() as c:
+        await c.executemany(
+            "UPDATE documents SET fields = %s, person_keys = %s WHERE id = %s", fields
         )
-        await conn.execute("DELETE FROM document_aliases WHERE document_id = %s", (document_id,))
-        async with conn.cursor() as c:
-            await c.executemany(
-                "INSERT INTO document_aliases (document_id, collection_id, scheme, value)"
-                " VALUES (%s, %s, %s, %s)",
-                [(document_id, collection_id, s, v) for s, v in sorted(aliases)],
-            )
-    return []
+    return [], [
+        f"{names[i]}: alias {alias_store.name(a)} is held by {names[owner]}; stored without it"
+        for a, (owner, without) in sorted(skipped.items())
+        for i in without
+    ]

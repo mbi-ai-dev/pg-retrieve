@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from random import Random
 from typing import Any
 
 import pytest
@@ -150,6 +152,105 @@ def test_aliases_and_conflicts(client: TestClient, writer: str, root: str) -> No
     assert r.json()["detail"]["problems"] == ["alias doi:10.1/abc is held by a"]
     # rewriting the holder itself is no conflict
     assert put(client, writer, "a", text=text + "more\n", aliases=["inspire:42"]).status_code == 200
+
+
+def with_doi(title: str) -> str:
+    return f"---\ndoi: 10.1/x\n---\n# {title}\n"
+
+
+@pytest.fixture
+def shared(client: TestClient, writer: str, root: str) -> str:
+    """`m` holds doi:10.1/x; `b` and `a` derive it too and were stored without it."""
+    client.patch(f"/collections/{COLL}", json={"profile": "scientific@latest"}, headers=h(root))
+    assert put(client, writer, "m", text=with_doi("M")).json()["warnings"] == []
+    for doc_id in ("b", "a"):
+        r = put(client, writer, doc_id, text=with_doi(doc_id.upper()))
+        assert r.status_code == 200, r.text
+        assert r.json()["warnings"] == ["alias doi:10.1/x is held by m; stored without it"]
+    return writer
+
+
+def outline(client: TestClient, token: str, doc_id: str) -> tuple[list[str], list[str] | None]:
+    o = client.get(f"{URL}/{doc_id}/outline", headers=h(token)).json()
+    return o["aliases"], o.get("skipped_aliases")
+
+
+def holder(client: TestClient, token: str) -> str:
+    return str(client.get(f"{URL}/doi:10.1/x", headers=h(token)).json()["doc_id"])
+
+
+DOI = ["doi:10.1/x"]
+
+
+def test_a_derived_alias_held_by_another_is_left_out(client: TestClient, shared: str) -> None:
+    assert outline(client, shared, "m") == (DOI, None)
+    assert outline(client, shared, "b") == ([], DOI)
+    # given, also when derived as well, it is a rejection, and nothing changes
+    r = put(client, shared, "b", text=with_doi("B, new"), aliases=["doi:10.1/X"])
+    assert r.status_code == 422
+    assert r.json()["detail"]["problems"] == ["alias doi:10.1/x is held by m"]
+    assert client.get(f"{URL}/b", headers=h(shared)).json()["title"] == "B"
+    # a document that no longer derives it no longer waits for it
+    assert put(client, shared, "a", text="# A\n").json()["warnings"] == []
+    assert outline(client, shared, "a") == ([], None)
+    assert client.delete(f"{URL}/m", headers=h(shared)).status_code == 204
+    assert holder(client, shared) == "b"
+
+
+def test_a_released_alias_goes_to_the_next_document(client: TestClient, shared: str) -> None:
+    def feed() -> list[tuple[str, str]]:
+        r = client.get("/changes", params={"limit": 100}, headers=h(shared)).json()
+        return [(c["doc_id"], c["op"]) for c in r["changes"]]
+
+    put(client, shared, "m", text="# M, corrected\n")
+    assert holder(client, shared) == "a"  # by doc_id, not by time
+    assert outline(client, shared, "a") == (DOI, None)
+    assert outline(client, shared, "b") == ([], DOI)
+    assert feed()[-2:] == [("a", "put"), ("m", "put")]
+    # the holder writes again and keeps it; one that derives it again waits in turn
+    assert put(client, shared, "a", text=with_doi("A, new")).json()["warnings"] == []
+    assert put(client, shared, "m", text=with_doi("M")).json()["warnings"]
+    body = {"doc_ids": ["a", "b"], "force": True}
+    r = client.post(f"/collections/{COLL}/documents:delete", json=body, headers=h(shared))
+    assert r.status_code == 200, r.text
+    assert holder(client, shared) == "m"  # never to one deleted in the same call
+
+
+def test_concurrent_writes_and_releases(client: TestClient, shared: str) -> None:
+    """Whatever the order, one of the documents that derive an alias ends up holding it."""
+    docs = ["m", "a", "b", "c", "d", "e"]
+    headers = ["doi: 10.1/x\n", "doi: 10.1/y\n", "arxiv: '2001.00001'\ndoi: 10.1/x\n", "k: 1\n"]
+
+    def work(n: int) -> list[int]:
+        random = Random(n)
+        out = []
+        for i in range(25):
+            doc_id = random.choice(docs)
+            if random.random() < 0.25:
+                r = client.delete(f"{URL}/{doc_id}", headers=h(shared))
+            else:
+                text = f"---\n{random.choice(headers)}---\n# {n}.{i}\n"
+                r = put(client, shared, doc_id, text=text)
+            out.append(r.status_code)
+        return out
+
+    with ThreadPoolExecutor(6) as pool:
+        codes = {c for part in pool.map(work, range(6)) for c in part}
+    assert codes <= {200, 204, 404}
+    held: list[str] = []
+    skipped: list[str] = []
+    for doc_id in docs:
+        r = client.get(f"{URL}/{doc_id}", headers=h(shared))
+        if r.status_code == 404:
+            continue
+        has, lacks = outline(client, shared, doc_id)
+        meta = r.json()["metadata"]
+        derives = {f"{k}:{meta[k]}" for k in ("arxiv", "doi") if k in meta}
+        assert sorted([*has, *(lacks or [])]) == sorted(derives), doc_id
+        held += has
+        skipped += lacks or []
+    assert len(held) == len(set(held))
+    assert set(skipped) <= set(held)  # none is left free while a document waits for it
 
 
 def test_delete(client: TestClient, writer: str) -> None:

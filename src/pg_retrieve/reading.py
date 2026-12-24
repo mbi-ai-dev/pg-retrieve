@@ -337,6 +337,7 @@ async def outline(
         "version": doc["version"],
         "metadata": _cut_lists(doc["metadata"]),
         "aliases": doc["aliases"],
+        **({"skipped_aliases": doc["skipped_aliases"]} if doc["skipped_aliases"] else {}),
         "summary": _summary(profile, doc["metadata"]),
         "total_lines": pos.total_lines,
         "total_chars": doc["n_chars"],

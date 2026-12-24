@@ -1542,7 +1542,9 @@ A profile is a JSON object:
   the request (`PATCH /collections/{c}` with `profile`), in one transaction: a change
   that would give any document a profile error is refused with 422
   and the list of problems, and nothing changes. Conflicts of derived aliases are
-  warnings here too (7.4); a document that holds the alias already keeps it.
+  warnings here too (7.4), returned as `warnings`: an alias goes to the document that was
+  given it, else to its present holder, else to the first by `doc_id`. Two documents given
+  aliases that the new profile makes equal are a problem, as in a write.
 - **Profile validation** (decided 2026-11-29): `fields` maps names
   (`[a-z][a-z0-9_]*`) to a `type` from 7.3 and an optional `from` path; `aliases` maps
   schemes to a `from` path and `normalise` steps from 7.4, `replace:` only in service
@@ -1637,10 +1639,10 @@ document_aliases(doc_id, scheme, value)  UNIQUE (collection_id, scheme, value)
     purpose. An alias that is both derived and given counts as given.
 
   The holder keeps the alias; the service does not judge who is right. The document
-  records what it had to leave out (`documents.skipped_aliases`), and `outline` returns
+  records what it had to leave out (the table `skipped_aliases`), and `outline` returns
   it. When the holder is deleted or no longer has the alias, the same transaction gives it
   to the first document, by `doc_id`, that left it out, so correcting the wrong record is
-  enough. Finding duplicates before posting, and correcting them, is the ingestion
+  enough. That document gets a change-feed row of its own (10.6). Finding duplicates before posting, and correcting them, is the ingestion
   chain's task.
 - Aliases are addressable: `get_document`, `outline` and the document resources accept
   `scheme:value` wherever a document id is accepted.
@@ -2032,10 +2034,10 @@ version. Written 2026-11-28; everything here is "decided here, change if wrong".
 documents(id, collection_id, doc_id, title, text, frontmatter jsonb, metadata jsonb,
           version, metadata_hash, source jsonb NULL, pages jsonb NULL,
           n_lines, n_chars, n_pages NULL, outline jsonb,      -- outline: 4.9
-          skipped_aliases text[],                             -- 7.4
           origin {ingest,api}, created_by, created_at, updated_by, updated_at,
           UNIQUE (collection_id, doc_id))
 document_aliases(document_id, scheme, value)             -- 7.4
+skipped_aliases(document_id, scheme, value)              -- 7.4: derived, held by another
 document_index_state(document_id, index_id, version NULL, state, error,
                      queued, server_fill, attempts, lease_until NULL, n_chunks NULL, truncated,
                      updated_at,
@@ -2442,7 +2444,8 @@ collection's index with vectors made by a model server next to it, usually vLLM 
 
 - The hooks of 8.3 run in the same transaction as the write: `validate` before it,
   `after_store` and `after_delete` after.
-- Every put and delete adds a row to `document_changes`. `GET /changes?collection=...
+- Every put and delete adds a row to `document_changes`, and so does an alias handed to
+  another document (7.4). `GET /changes?collection=...
   &after=<seq>&limit=` returns the rows of readable collections in order, with the cursor
   for the next call; it is the way for a package running as a separate client to learn
   what changed (8.8 item 4). Rows are kept for `changes.retention_days` (default 30); a

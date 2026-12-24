@@ -161,18 +161,20 @@ def ingest(
         report.prune_refused = bool(to_delete) and diff["prune_needs_force"] and not force
         return report
 
-    def put(d: Doc) -> tuple[Doc, ClientError | None]:
+    def put(d: Doc) -> tuple[Doc, list[str], ClientError | None]:
         try:
-            client.put_document(collection, d.doc_id, d.text, pages=d.pages)
+            got = client.put_document(collection, d.doc_id, d.text, pages=d.pages)
         except ClientError as exc:
-            return d, exc
-        return d, None
+            return d, [], exc
+        return d, got.get("warnings", []), None
 
     with ThreadPoolExecutor(max_workers=jobs) as pool:
-        for d, err in pool.map(put, todo):
+        for d, warnings, err in pool.map(put, todo):
             if err is None:
                 report.uploaded += 1
                 print(f"uploaded {d.doc_id}", file=out)
+                for warning in warnings:
+                    print(f"warning {d.doc_id}: {warning}", file=out)
             else:
                 report.failed += 1
                 print(f"failed {d.doc_id}: {err}", file=out)
