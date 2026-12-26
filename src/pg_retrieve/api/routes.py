@@ -8,8 +8,8 @@ from fastapi import APIRouter, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from pg_retrieve import reading, registry
-from pg_retrieve.api.deps import CallerDep, ConnDep, Service, ServiceDep, audit_denied
-from pg_retrieve.api.errors import ApiError, forbidden, not_found
+from pg_retrieve.api.deps import CallerDep, ConnDep, Service, ServiceDep
+from pg_retrieve.api.errors import ApiError, Denied, forbidden, not_found
 from pg_retrieve.auth import store
 from pg_retrieve.auth.model import (
     Caller,
@@ -98,8 +98,10 @@ async def create_token(
 ) -> dict[str, Any]:
     _unrestricted(who)
     if body.full_text and not who.service_admin:
-        await audit_denied(svc, who, "token.create")
-        raise forbidden("only a service administrator may create a full_text token")
+        raise forbidden(
+            "only a service administrator may create a full_text token",
+            Denied(who.principal_id, "token.create"),
+        )
     full_text = {"full_text": True} if body.full_text else {}
     try:
         new = await store.create_token(
@@ -180,8 +182,7 @@ async def require(
         raise not_found("collection")
     coll, held = visible[name]
     if held < role:
-        await audit_denied(svc, who, action, name)
-        raise forbidden(f"needs {role} on {name}")
+        raise forbidden(f"needs {role} on {name}", Denied(who.principal_id, action, name))
     return coll, held
 
 
@@ -198,8 +199,10 @@ async def create_collection(
     body: CollectionRequest, who: CallerDep, conn: ConnDep, svc: ServiceDep
 ) -> dict[str, Any]:
     if not who.service_admin:
-        await audit_denied(svc, who, "collection.create", body.name)
-        raise forbidden("creating collections needs a service administrator")
+        raise forbidden(
+            "creating collections needs a service administrator",
+            Denied(who.principal_id, "collection.create", body.name),
+        )
     try:
         profile = await registry.resolve(conn, "profiles", None, body.profile)
     except registry.RegistryError as exc:
@@ -331,23 +334,20 @@ class PatternGrantRequest(GrantRequest):
         return v
 
 
-async def _service_admin(svc: Service, who: Caller, action: str) -> None:
+def _service_admin(who: Caller, action: str) -> None:
     if not who.service_admin:
-        await audit_denied(svc, who, action)
-        raise forbidden("needs a service administrator")
+        raise forbidden("needs a service administrator", Denied(who.principal_id, action))
 
 
 @router.get("/grants")
-async def all_grants(who: CallerDep, conn: ConnDep, svc: ServiceDep) -> dict[str, Any]:
-    await _service_admin(svc, who, "grants.list")
+async def all_grants(who: CallerDep, conn: ConnDep) -> dict[str, Any]:
+    _service_admin(who, "grants.list")
     return {"grants": [_grant_out(g) for g in await store.list_grants(conn)]}
 
 
 @router.post("/grants", status_code=201)
-async def put_grant(
-    body: PatternGrantRequest, who: CallerDep, conn: ConnDep, svc: ServiceDep
-) -> dict[str, Any]:
-    await _service_admin(svc, who, "grant.put")
+async def put_grant(body: PatternGrantRequest, who: CallerDep, conn: ConnDep) -> dict[str, Any]:
+    _service_admin(who, "grant.put")
     grant = await store.put_grant(
         conn,
         body.subject_kind,
@@ -361,8 +361,8 @@ async def put_grant(
 
 
 @router.delete("/grants/{grant_id}", status_code=204)
-async def delete_grant(grant_id: int, who: CallerDep, conn: ConnDep, svc: ServiceDep) -> Response:
-    await _service_admin(svc, who, "grant.delete")
+async def delete_grant(grant_id: int, who: CallerDep, conn: ConnDep) -> Response:
+    _service_admin(who, "grant.delete")
     grant = await store.delete_grant(conn, grant_id)
     if grant is None:
         raise not_found("grant")

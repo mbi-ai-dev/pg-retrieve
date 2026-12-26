@@ -2,12 +2,24 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from pg_retrieve.auth import store
+
+
+@dataclass(frozen=True)
+class Denied:
+    """A refused action, audited once the request's transaction is rolled back (1.5)."""
+
+    principal_id: int
+    action: str
+    collection: str | None = None
 
 
 class ApiError(Exception):
@@ -18,6 +30,7 @@ class ApiError(Exception):
         message: str,
         detail: dict[str, Any] | None = None,
         headers: dict[str, str] | None = None,
+        denied: Denied | None = None,
     ) -> None:
         super().__init__(message)
         self.status = status
@@ -25,6 +38,7 @@ class ApiError(Exception):
         self.message = message
         self.detail = detail or {}
         self.headers = headers
+        self.denied = denied
 
 
 def unauthenticated(invalid: bool = False) -> ApiError:
@@ -56,8 +70,8 @@ def not_found(what: str) -> ApiError:
     return ApiError(404, "not_found", f"{what} not found")
 
 
-def forbidden(message: str) -> ApiError:
-    return ApiError(403, "forbidden", message)
+def forbidden(message: str, denied: Denied | None = None) -> ApiError:
+    return ApiError(403, "forbidden", message, denied=denied)
 
 
 def service_error(exc: Any) -> ApiError:
@@ -71,7 +85,10 @@ def _body(error: str, message: str, detail: dict[str, Any] | None = None) -> dic
 
 def install(app: FastAPI) -> None:
     @app.exception_handler(ApiError)
-    async def api_error(_: Request, exc: ApiError) -> JSONResponse:
+    async def api_error(request: Request, exc: ApiError) -> JSONResponse:
+        if (d := exc.denied) is not None:  # here the request's connection is back (1.5)
+            async with request.app.state.service.pool.connection() as conn:
+                await store.audit(conn, d.principal_id, d.action, "denied", collection=d.collection)
         return JSONResponse(
             _body(exc.error, exc.message, exc.detail), exc.status, headers=exc.headers
         )

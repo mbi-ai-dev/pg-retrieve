@@ -13,8 +13,8 @@ from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, ConfigDict
 
 from pg_retrieve import normalising, registry
-from pg_retrieve.api.deps import CallerDep, ConnDep, Service, ServiceDep, audit_denied
-from pg_retrieve.api.errors import ApiError, forbidden, not_found
+from pg_retrieve.api.deps import CallerDep, ConnDep, Service, ServiceDep
+from pg_retrieve.api.errors import ApiError, Denied, forbidden, not_found
 from pg_retrieve.api.routes import registry_error, require
 from pg_retrieve.auth import store as auth_store
 from pg_retrieve.auth.model import Caller, Role
@@ -37,10 +37,9 @@ async def _body(request: Request, svc: Service) -> Any:
         raise ApiError(422, "invalid", f"the body is not JSON: {exc}") from exc
 
 
-async def _service_admin(svc: Service, who: Caller, action: str) -> None:
+def _service_admin(who: Caller, action: str) -> None:
     if not who.service_admin:
-        await audit_denied(svc, who, action)
-        raise forbidden("needs a service administrator")
+        raise forbidden("needs a service administrator", Denied(who.principal_id, action))
 
 
 def _add(kind: Kind) -> None:
@@ -101,7 +100,7 @@ def _add(kind: Kind) -> None:
         svc: ServiceDep,
         response: Response,
     ) -> dict[str, Any]:
-        await _service_admin(svc, who, f"{single}.upload")
+        _service_admin(who, f"{single}.upload")
         out = await upload(conn, who, None, name, await _body(request, svc), "service")
         response.status_code = 201 if out["created"] else 200
         return out
@@ -113,10 +112,8 @@ def _add(kind: Kind) -> None:
     @router.delete(
         f"/{kind}/{{name}}/{{version}}", status_code=204, name=f"delete_service_{single}"
     )
-    async def delete_service(
-        name: str, version: str, who: CallerDep, conn: ConnDep, svc: ServiceDep
-    ) -> Response:
-        await _service_admin(svc, who, f"{single}.delete")
+    async def delete_service(name: str, version: str, who: CallerDep, conn: ConnDep) -> Response:
+        _service_admin(who, f"{single}.delete")
         return await delete(conn, who, None, name, version, "service")
 
     # collection scope ----------------------------------------------------------------
@@ -180,8 +177,7 @@ async def check_lexicon(
     """Run a cases file through the normaliser and the database tokeniser; stores nothing."""
     visible = await auth_store.visible_collections(conn, who)
     if not who.service_admin and not any(r >= Role.ADMIN for _, r in visible.values()):
-        await audit_denied(svc, who, "lexicon.check")
-        raise forbidden("needs admin on a collection")
+        raise forbidden("needs admin on a collection", Denied(who.principal_id, "lexicon.check"))
     collection_id = None
     if body.collection is not None:
         coll, _ = await require(svc, conn, who, body.collection, Role.READ, "lexicon.check")

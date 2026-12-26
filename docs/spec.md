@@ -154,6 +154,23 @@ sources, or after `claim_max_age` for claim sources seen only through tokens.
 - The ingest CLI is an API client like any other. Nothing but the service itself holds
   database credentials. See 1.6 for how bulk loads stay fast under this rule.
 
+**Connections and transactions (decided 2026-12-26).**
+
+- **One at a time.** Nothing that holds a pooled connection waits for a second one, else
+  as many requests as the pool has connections wait for each other. So a service with
+  `database.pool_max: 1` is slow but works, which the tests use.
+- **Authentication comes first**, in transactions of its own, before the request takes
+  its connection. The token row that gets a new `last_used_at` is therefore locked for a
+  moment only, not for the length of a search, and requests that share a token do not
+  wait for each other. `last_used_at` also counts requests that fail later.
+- **No connection during outside calls**: issuers, group sources, and the models of a
+  search or of `index:embed` (13.10).
+- **Commit before the answer.** A request is one transaction, committed before the
+  response is sent. A success means that the write is stored and visible to the next
+  request; a commit that fails is a 500.
+- **Denied actions** are audited after the refused request's transaction has been rolled
+  back and its connection returned.
+
 ### 1.6 Bulk loads through the API
 
 Bulk ingest never writes to the database directly. The reasons: one code path for
@@ -3523,6 +3540,8 @@ Optional, with the backend from configuration (CLAUDE.md "No dedicated reranker"
   503, since a result without it would be misleading.
 - **Concurrency.** The lists of one request run in parallel, each on its own pooled
   connection and transaction, at most `search.leg_concurrency` (default 4) at a time.
+  The request itself holds none meanwhile, nor during expansion, embedding and rerank:
+  it takes one briefly to resolve the scope and one to read the results (1.5).
 - **Caches.** Query embeddings, expansions and rerank scores are cached in process (LRU,
   sizes in configuration), which keeps the service free of local state that matters. A
   shared cache in the database is a later option if several replicas repeat the same

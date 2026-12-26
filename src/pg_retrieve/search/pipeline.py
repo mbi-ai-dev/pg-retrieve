@@ -28,6 +28,7 @@ from pg_retrieve.config import Config, Prompt
 from pg_retrieve.embedding import Embedder
 from pg_retrieve.embedding.errors import EmbeddingError
 from pg_retrieve.indexes.store import Index, normaliser_for
+from pg_retrieve.normalising import Normaliser
 from pg_retrieve.search import fusion, legs, lexquery
 from pg_retrieve.search import scope as scope_mod
 from pg_retrieve.search.expansion import Expander, Expansion, ExpansionError
@@ -162,16 +163,16 @@ class _VecState:
     unavailable: dict[str, str]  # collection -> reason
 
 
-async def search(
-    ctx: Context, conn: AsyncConnection[Any], who: Caller, req: SearchRequest
-) -> dict[str, Any]:
+async def search(ctx: Context, who: Caller, req: SearchRequest) -> dict[str, Any]:
+    """Takes its connections from the pool, one step at a time: the caller of this must
+    not hold one (1.5, 13.10)."""
     cfg = ctx.config.search
     if req.limit > cfg.limit_max:
         raise SearchError(422, "invalid", f"limit is at most {cfg.limit_max}")
     with ctx.tracer.start_as_current_span("search") as span:
         try:
             async with asyncio.timeout(cfg.timeout_ms / 1000):
-                out = await _search(ctx, conn, who, req)
+                out = await _search(ctx, who, req)
         except TimeoutError as exc:
             raise SearchError(503, "search_timeout", "the search took too long") from exc
         _search_attributes(span, ctx.config, req, out)
@@ -180,9 +181,7 @@ async def search(
     return out
 
 
-async def _search(
-    ctx: Context, conn: AsyncConnection[Any], who: Caller, req: SearchRequest
-) -> dict[str, Any]:
+async def _search(ctx: Context, who: Caller, req: SearchRequest) -> dict[str, Any]:
     config = ctx.config
     cfg = config.search
     restricted = config.access.restricted_text
@@ -195,8 +194,12 @@ async def _search(
         timings[name] = round((now - clock) * 1000, 1)
         clock = now
 
-    sc = await scope_mod.resolve(conn, who, req.collections, req.filters)
-    _check_fields(req.fields, sc.targets)
+    async with ctx.pool.connection() as conn:
+        sc = await scope_mod.resolve(conn, who, req.collections, req.filters)
+        _check_fields(req.fields, sc.targets)
+        norms: dict[str, Normaliser] = {}
+        if req.mode != "vec" and (req.query or req.lex):  # else no lexical query runs
+            norms = {t.collection: await normaliser_for(conn, t.index) for t in sc.targets}
     lap("scope")
     with ctx.tracer.start_as_current_span("search.expand") as span:
         exp_status, exp_prompt, expansion = await _expand(ctx, req, sc.targets)
@@ -215,9 +218,8 @@ async def _search(
     jobs: list[tuple[fusion.Leg, Planned, Target, _Job]] = []
     for t in sc.targets:
         if lex_q:
-            norm = await normaliser_for(conn, t.index)
             for q in lex_q:
-                lq = lexquery.build(norm, q.text)
+                lq = lexquery.build(norms[t.collection], q.text)
                 jobs.append(("lex", q, t, _lex_job(config, t.index, lq, sc.filter, ranker)))
         fp = t.index.fingerprint
         if vec_q and t.collection not in vs.unavailable and fp is not None:
@@ -277,7 +279,8 @@ async def _search(
     if req.expand_hits:  # no package provides the hook yet (13.7)
         with ctx.tracer.start_as_current_span("search.expand_hits") as span:
             _stage_status(span, "unavailable")
-    rows = await _rows(conn, candidates)
+    async with ctx.pool.connection() as conn:
+        rows = await _rows(conn, candidates)
     with ctx.tracer.start_as_current_span("search.rerank") as span:
         rerank_status, rerank_scores, finals = await _rerank(ctx, req, candidates, rows)
         _stage_status(span, rerank_status)
