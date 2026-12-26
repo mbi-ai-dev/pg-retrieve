@@ -129,12 +129,12 @@ async def embed_inputs(
     name: str,
     body: EmbedRequest,
     who: CallerDep,
-    conn: ConnDep,
     svc: ServiceDep,
 ) -> dict[str, Any]:
     """The inputs embedded through the service's endpoint, as given (14.3)."""
-    coll, _ = await require(svc, conn, who, name, Role.WRITE, "index.embed")
-    found = await _index(conn, coll.id)
+    async with svc.pool.connection() as conn:  # returned before the model call (1.5)
+        coll, _ = await require(svc, conn, who, name, Role.WRITE, "index.embed")
+        found = await _index(conn, coll.id)
     if found.embed_model is None:
         raise ApiError(422, "invalid", "the index is lexical-only")
     limits = svc.config.embed

@@ -216,8 +216,7 @@ def build(config: McpConfig) -> MCPServer:
             return _error("invalid", "; ".join(e["msg"] for e in exc.errors()))
         pctx = svc.search_context()
         try:
-            async with svc.pool.connection() as conn:
-                out = await pipeline.search(pctx, conn, who, req)
+            out = await pipeline.search(pctx, who, req)
         except ScopeError as exc:
             return _error(exc.error, exc.message, exc.detail)
         return _result(out)
@@ -443,10 +442,9 @@ class Endpoint:
         svc: Service = scope["app"].state.service
         token = bearer(headers)
         try:
-            async with svc.pool.connection() as conn:
-                who = await authenticate(svc, conn, token)
-                if who is not None:
-                    who = await with_agent_token(svc, conn, who, headers)
+            who = await authenticate(svc, token)
+            if who is not None:
+                who = await with_agent_token(svc, who, headers)
         except IssuerUnavailableError as exc:
             body = {"error": "issuer_unavailable", "message": str(exc),
                     "detail": {"issuer": exc.issuer}}  # fmt: skip

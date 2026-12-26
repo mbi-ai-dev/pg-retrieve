@@ -73,15 +73,6 @@ def service(request: Request) -> Service:
 ServiceDep = Annotated[Service, Depends(service)]
 
 
-async def connection(svc: ServiceDep) -> AsyncIterator[AsyncConnection[Any]]:
-    """One transaction per request: committed when the handler succeeds."""
-    async with svc.pool.connection() as conn:
-        yield conn
-
-
-ConnDep = Annotated[AsyncConnection[Any], Depends(connection)]
-
-
 def bearer(headers: Mapping[str, str]) -> str | None:
     value = headers.get("authorization", "")
     scheme, _, token = value.partition(" ")
@@ -90,10 +81,11 @@ def bearer(headers: Mapping[str, str]) -> str | None:
     return token.strip()
 
 
-async def authenticate(
-    svc: Service, conn: AsyncConnection[Any], token: str | None
-) -> Caller | None:
+async def authenticate(svc: Service, token: str | None) -> Caller | None:
     """The caller a bearer token identifies; providers are tried in order (1.3).
+
+    Every step takes a connection of its own and returns it, so the caller of this must
+    not hold one (1.5).
 
     Raises `IssuerUnavailableError` when an OIDC token's issuer cannot be reached.
     """
@@ -102,17 +94,20 @@ async def authenticate(
     for provider in svc.config.auth.providers:
         found = None
         if provider == "token":
-            found = await store.authenticate(conn, token, svc.config.auth, svc.static_groups)
+            found = await _pgr_token(svc, token)
         elif provider == "oidc" and svc.verifier is not None and looks_like_jwt(token):
-            found = await _oidc(svc, conn, token)
+            found = await _oidc(svc, token)
         if found is not None:
             return await svc.lookups.extend(found) if svc.lookups else found
     return None
 
 
-async def with_agent_token(
-    svc: Service, conn: AsyncConnection[Any], who: Caller, headers: Mapping[str, str]
-) -> Caller:
+async def _pgr_token(svc: Service, token: str) -> Caller | None:
+    async with svc.pool.connection() as conn:
+        return await store.authenticate(conn, token, svc.config.auth, svc.static_groups)
+
+
+async def with_agent_token(svc: Service, who: Caller, headers: Mapping[str, str]) -> Caller:
     """The caller, reading restricted text in full when an agent vouches for it with its
     own `full_text` token (1.13). It changes nothing else, least of all the collections.
 
@@ -121,14 +116,14 @@ async def with_agent_token(
     token = headers.get(AGENT_HEADER)
     if token is None or not svc.config.access.restricted_text.enabled:
         return who
-    agent = await store.authenticate(conn, token.strip(), svc.config.auth, svc.static_groups)
+    agent = await _pgr_token(svc, token.strip())
     if agent is None or not agent.full_text or agent.token_id is None:
         raise invalid_agent_token()
     trace.get_current_span().set_attribute("pg_retrieve.agent_token.id", agent.token_id)
     return replace(who, agent_token_id=agent.token_id)
 
 
-async def _oidc(svc: Service, conn: AsyncConnection[Any], token: str) -> Caller | None:
+async def _oidc(svc: Service, token: str) -> Caller | None:
     assert svc.verifier is not None
     auth = svc.config.auth
     try:
@@ -138,15 +133,18 @@ async def _oidc(svc: Service, conn: AsyncConnection[Any], token: str) -> Caller 
         return None
     if v.fresh:  # a sign-in, committed on its own whatever the request does (1.12)
         await _sign_in(svc, v.issuer, v.claims)
-    found = await store.oidc_caller(conn, auth, svc.static_groups, v.issuer, v.claims)
-    if (
-        found is None
-        and not v.fresh
-        and not await store.principal_exists(conn, store.oidc_subject(v.issuer, v.claims))
-    ):  # remembered token, principal deleted since: record it again
-        await _sign_in(svc, v.issuer, v.claims)
+    async with svc.pool.connection() as conn:
         found = await store.oidc_caller(conn, auth, svc.static_groups, v.issuer, v.claims)
-    return found
+        if (
+            found is not None
+            or v.fresh
+            or await store.principal_exists(conn, store.oidc_subject(v.issuer, v.claims))
+        ):
+            return found
+    # a remembered token whose principal was deleted since: record it again
+    await _sign_in(svc, v.issuer, v.claims)
+    async with svc.pool.connection() as conn:
+        return await store.oidc_caller(conn, auth, svc.static_groups, v.issuer, v.claims)
 
 
 async def _sign_in(svc: Service, issuer: str, claims: Mapping[str, Any]) -> None:
@@ -164,11 +162,11 @@ def issuer_unavailable(exc: IssuerUnavailableError) -> ApiError:
     )
 
 
-async def caller(request: Request, svc: ServiceDep, conn: ConnDep) -> Caller:
+async def caller(request: Request, svc: ServiceDep) -> Caller:
     """The authenticated caller; 401 otherwise, 503 when the token's issuer is down."""
     token = bearer(request.headers)
     try:
-        found = await authenticate(svc, conn, token)
+        found = await authenticate(svc, token)
     except IssuerUnavailableError as exc:
         raise issuer_unavailable(exc) from exc
     if found is None:
@@ -176,15 +174,17 @@ async def caller(request: Request, svc: ServiceDep, conn: ConnDep) -> Caller:
     span = trace.get_current_span()
     span.set_attribute("enduser.id", str(found.principal_id))
     span.set_attribute("pg_retrieve.token.label", found.token_label)
-    return await with_agent_token(svc, conn, found, request.headers)
+    return await with_agent_token(svc, found, request.headers)
 
 
 CallerDep = Annotated[Caller, Depends(caller)]
 
 
-async def audit_denied(
-    svc: Service, who: Caller, action: str, collection: str | None = None
-) -> None:
-    """Denied writes are audited in their own transaction, which the request rolls back."""
+async def connection(svc: ServiceDep, _: CallerDep) -> AsyncIterator[AsyncConnection[Any]]:
+    """One transaction per request, taken after authentication has returned its own
+    connections, and committed before the response is sent (1.5)."""
     async with svc.pool.connection() as conn:
-        await store.audit(conn, who.principal_id, action, "denied", collection=collection)
+        yield conn
+
+
+ConnDep = Annotated[AsyncConnection[Any], Depends(connection, scope="function")]
