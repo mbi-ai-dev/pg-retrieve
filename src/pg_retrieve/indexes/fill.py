@@ -119,6 +119,15 @@ async def insert_chunks(conn: AsyncConnection[Any], rows: list[dict[str, Any]]) 
 
 async def chunk_document(conn: AsyncConnection[Any], index: Index, doc: Doc) -> int:
     """Cut the current version with the index's chunker and store it; returns the count."""
+    running = chunking.chunker_version(index.chunker, index.chunker_options)
+    if running != index.chunker_version:
+        raise IndexingError(
+            409,
+            "chunker_mismatch",
+            f"the index was built with {index.chunker_version}, the service has {running}:"
+            " rebuild the index",
+            expected=index.chunker_version,
+        )
     norm = await normaliser_for(conn, index)
     body_start = split_frontmatter(doc.text).body_start
     chunks = chunking.get(index.chunker).chunk(
@@ -153,6 +162,36 @@ async def rebuild_lexical(conn: AsyncConnection[Any], index: Index, doc: Doc) ->
                 ],
             )
     return len(rows)
+
+
+async def refresh_chunks(
+    conn: AsyncConnection[Any], index: Index, doc: Doc, *, retitled: bool
+) -> None:
+    """Bring what the current version's chunks copy from the document up to date, after a
+    write with the same text: the pages, and the title in the lexical data (10.2)."""
+    cur = await conn.execute(
+        "SELECT id, char_start, char_end, page_start, page_end FROM chunks"
+        " WHERE index_id = %s AND document_id = %s AND doc_version = %s",
+        (index.id, doc.id, doc.version),
+    )
+    pos = Positions(doc.text, doc.pages)
+    moved = []
+    for row_id, start, end, *stored in await cur.fetchall():
+        pages = pos.span(start, end)[2:]
+        if pages != tuple(stored):
+            moved.append((*pages, row_id))
+    if moved:
+        async with conn.cursor() as c:
+            await c.executemany(
+                "UPDATE chunks SET page_start = %s, page_end = %s WHERE id = %s", moved
+            )
+    if retitled and _head(index, doc, ()):
+        await conn.execute(
+            "UPDATE chunks SET tsv = NULL, lex_len = NULL"
+            " WHERE index_id = %s AND document_id = %s AND doc_version = %s",
+            (index.id, doc.id, doc.version),
+        )
+        await rebuild_lexical(conn, index, doc)
 
 
 async def insert_vectors(
@@ -302,6 +341,8 @@ async def on_put(
     document_id: int,
     new_version: bool,
     fill: str,
+    *,
+    retitled: bool = False,
 ) -> str:
     """After a document write: fill the index; returns the document's state."""
     doc = await lock_document(conn, document_id, share=False)
@@ -322,7 +363,9 @@ async def on_put(
             (doc.id, index.id),
         )
         st = await lock_state(conn, index.id, doc.id)
-    elif fill == "server" and st.state == "failed":
+    else:
+        await refresh_chunks(conn, index, doc, retitled=retitled)
+    if not new_version and fill == "server" and st.state == "failed":
         # a re-post retries a failed document (10.3); settle recomputes the state
         await conn.execute(
             "UPDATE document_index_state SET state = 'pending', attempts = 0,"

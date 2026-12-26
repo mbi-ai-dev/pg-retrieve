@@ -50,6 +50,7 @@ class PutResult:
     metadata_hash: str
     changed: bool
     created: bool
+    retitled: bool = False  # an existing document has another title now
     warnings: list[str] = field(default_factory=list)
 
 
@@ -107,7 +108,7 @@ async def put(
     metadata_hash = payload_hash(req.metadata, req.aliases, req.pages, req.source)
 
     cur = await conn.execute(
-        "SELECT id, version, metadata_hash FROM documents"
+        "SELECT id, version, metadata_hash, title FROM documents"
         " WHERE collection_id = %s AND doc_id = %s FOR NO KEY UPDATE",
         (collection_id, doc_id),
     )
@@ -133,10 +134,11 @@ async def put(
     if problems:
         raise DocumentError(422, "invalid_document", "the document was rejected", problems=problems)
 
+    title = title_of(metadata, text, parsed.body_start, doc_id)
     row = (
         collection_id,
         doc_id,
-        title_of(metadata, text, parsed.body_start, doc_id),
+        title,
         text,
         Jsonb(parsed.frontmatter),
         Jsonb(metadata),
@@ -195,6 +197,7 @@ async def put(
         metadata_hash,
         changed=True,
         created=existing is None,
+        retitled=existing is not None and existing[3] != title,
         warnings=parsed.warnings + [f"{p}; stored without it" for p in _taken(skipped)],
     )
 
