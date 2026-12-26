@@ -2248,7 +2248,11 @@ client holds database credentials.
 - If only `metadata_hash` differs (a citation count, a licence, a journal reference), the
   server updates the stored metadata, filter values and aliases, writes the change-feed
   row, and does no chunking or embedding: metadata belongs to the document, not to its
-  chunks. Chunks carry no copy of it.
+  chunks. Chunks copy two things from it, which the same transaction brings up to date
+  for the current version (decided 2026-12-26): their page range, when `pages` changes,
+  and the title in their lexical data (12.8). Chunk ids and vectors stay. A title that is
+  part of the embedding input (12.8) therefore keeps its old wording in the vectors until
+  the text changes or the vectors are rebuilt.
 - `if_version` makes the write conditional. A different current `version` returns 409
   with the current `version` in the body, so nobody overwrites a document they did not
   read. Omitted, the write is unconditional, as bulk ingest is.
@@ -2259,6 +2263,11 @@ client holds database credentials.
   the vectors (10.4). `fill: "none"` stores the document only, `pending`; a worker then
   posts chunks (10.4). The response returns `version`, `changed`, any warnings, and the
   `state` (10.3).
+- **Chunker version.** The server chunks only with the chunker version the index records
+  (3.2). After an upgrade that changed the chunker, a write that needs chunking is refused
+  with 409 `chunker_mismatch` and stores nothing, until an empty `index:rebuild` (3.5)
+  brings the index up to date. Reads, metadata-only writes and `fill: "none"` still work.
+  Chunks cut by one version are never recorded under another (decided 2026-12-26).
 - Conflicts of given aliases (7.4) and profile errors (a declared field of the wrong type) reject the
   whole write with 422 and a list of problems. Undeclared metadata is kept.
 - A document over `ingest.max_chars` (default 20 million characters) is rejected with 413.
@@ -2345,7 +2354,8 @@ it is `lexical`, to wait for a worker's vectors.
   `lease_until` to a retry delay that doubles from `ingest.retry_base_s` (default 30).
   After `ingest.max_attempts` (default 5) the row becomes `failed` with the last
   `error`, and `queued` false. Model output the server cannot use, such as a vector of
-  the wrong dimension, fails at once.
+  the wrong dimension, fails at once. A failure counts only for the document version and
+  index settings the work began with: when either has changed since, it is dropped.
 - The queue holds no other work and runs no schedule of its own.
 - Replacing a document replaces all of its chunks, because chunk ids and
   boundaries follow from the text. After the switch the old chunks and vectors are

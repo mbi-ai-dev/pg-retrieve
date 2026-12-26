@@ -86,6 +86,7 @@ async def put_document(
             result.document_id,
             result.previous_version != result.version,
             body.fill,
+            retitled=result.retitled,
         )
     except IndexingError as exc:
         raise ApiError(exc.status, exc.error, exc.message, exc.detail) from exc

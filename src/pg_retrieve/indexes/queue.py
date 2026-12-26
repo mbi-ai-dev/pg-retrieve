@@ -35,6 +35,7 @@ class Claim:
     document_id: int
     index_id: int
     revision: int | None = None  # of the index when the work began (3.5)
+    version: str | None = None  # of the document when the work began
 
 
 async def claim(conn: AsyncConnection[Any], lease_s: int) -> Claim | None:
@@ -77,7 +78,7 @@ async def process(pool: AsyncConnectionPool, embedders: Mapping[str, Embedder], 
         index = await by_id(conn, c.index_id, "share")
         if index is None or doc is None:
             return
-        c.revision = index.revision
+        c.revision, c.version = index.revision, doc.version
         st = await fill.lock_state(conn, index.id, doc.id)
         have = await fill.chunks_present(conn, index, doc)
         if st.server_fill and (st.n_chunks is None or have.chunks < st.n_chunks):
@@ -162,7 +163,10 @@ async def _failed(pool: AsyncConnectionPool, config: Config, c: Claim, exc: Exce
     message = f"{type(exc).__name__}: {exc}"[:1000]
     give_up = config.ingest.max_attempts if isinstance(exc, PermanentEmbeddingError) else None
     async with pool.connection() as conn:
+        doc = await fill.lock_document(conn, c.document_id, share=True)
         index = await by_id(conn, c.index_id, "share")
+        if doc is None or c.version not in (None, doc.version):
+            return  # a write has reset the row since
         if index is None or c.revision not in (None, index.revision):
             return  # a rebuild has reset the row since
         await conn.execute(
