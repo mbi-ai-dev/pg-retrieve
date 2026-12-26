@@ -1,3 +1,15 @@
+## v0.5.0 (2026-12-26)
+
+### Feat
+
+- limit restricted text by caller
+- add the full_text token property
+
+### Fix
+
+- keep chunks in step with their document and chunker version
+- hold one database connection at a time and commit before answering
+
 ## v0.4.2 (2026-12-24)
 
 ### Fix
