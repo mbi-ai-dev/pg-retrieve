@@ -150,7 +150,9 @@ The core comes first: v1 needs it implemented before anything else can be tested
   database credentials. Assume embeddings can be recreated.
 - **Licensing.** The corpus includes preprints. Content may only be sent to the
   configured model endpoint, and at CERN that endpoint must be the on-premises gateway
-  models only. Never add a second outbound destination. The one licence rule in the
+  models only. Never add a second outbound destination. One exception (decided
+  2026-12-24): bulk embedding jobs may process any corpus, DELPHI included, on the CLIP
+  cluster in Vienna (`deploy/slurm-worker`), with the model running inside the job. The one licence rule in the
   core limits the text of restricted documents by caller (`docs/spec.md` 1.13); quotation
   limits in answers, rights look-up and agent sandboxing are out of scope for this service.
 
