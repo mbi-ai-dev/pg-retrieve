@@ -15,6 +15,9 @@ umask 077
 source "$PGR_DIR/worker.env"  # PG_RETRIEVE_URL, PG_RETRIEVE_TOKEN, MODEL, REVISION, SERVED_NAME
 export PG_RETRIEVE_URL PG_RETRIEVE_TOKEN
 CONTAINER=${CONTAINER:-singularity}
+# The host's paths may not exist in the containers, which have certificates of their own.
+unset SSL_CERT_FILE SSL_CERT_DIR REQUESTS_CA_BUNDLE CURL_CA_BUNDLE
+export VLLM_NO_USAGE_STATS=1 DO_NOT_TRACK=1  # vLLM reports usage to its makers by default
 
 work=$(mktemp -d)
 server=

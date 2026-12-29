@@ -16,19 +16,14 @@ listens on localhost, with a key made for the job.
 - The token needs `admin` on the collections, for the rebuild. Limit it to them, let it
   expire after a few days, and revoke it after the run.
 
-## Prepare, on a login node
+## Prepare
 
-The images and the model are downloaded once, so that no GPU waits for them.
+Copy `prepare.sbatch` and `fill.sbatch` to a directory on the cluster's storage, private to
+you, with about 20 GB of space:
 
 ```sh
-export PGR_DIR=/path/to/storage/pg-retrieve   # about 20 GB
-mkdir -p "$PGR_DIR/cache" && cd "$PGR_DIR"
-singularity pull vllm.sif docker://vllm/vllm-openai:v0.35.0
-singularity pull pg-retrieve.sif docker://ghcr.io/mbi-ai-dev/pg-retrieve:<service version>
-read -rs HF_TOKEN; export HF_TOKEN            # the model is gated on Hugging Face
-HF_HOME=/cache/huggingface singularity exec --bind "$PGR_DIR/cache:/cache" vllm.sif \
-  hf download google/embeddinggemma-300m --revision <revision of the index's model entry>
-unset HF_TOKEN
+export PGR_DIR=/path/to/storage/pg-retrieve
+mkdir -p "$PGR_DIR" && chmod 700 "$PGR_DIR" && cd "$PGR_DIR"
 ```
 
 `$PGR_DIR/worker.env`, readable by you only (`chmod 600`):
@@ -37,11 +32,24 @@ unset HF_TOKEN
 PG_RETRIEVE_URL=https://search.example.org    # with the path prefix, without /v1
 PG_RETRIEVE_TOKEN=...
 MODEL=google/embeddinggemma-300m
-REVISION=<the same revision>
+REVISION=<`revision` of the index's model entry>
 SERVED_NAME=embeddinggemma-300m               # `model` of the index's model entry
 ```
 
-Optional: `MAX_TOKENS` (2048), `JOBS` (8), `CONCURRENCY` (16), `CONTAINER` (`singularity`).
+Optional: `MAX_TOKENS` (2048), `JOBS` (8), `CONCURRENCY` (16), `CONTAINER` (`singularity`, or
+`apptainer`).
+
+`prepare.sbatch` then downloads the images and the model once, in a CPU job, so that no GPU
+waits for them. EmbeddingGemma is gated: accept its licence on Hugging Face and put a read
+token in `hf-token`; the job deletes that file once the model is there.
+
+```sh
+(umask 077; read -rs t; printf %s "$t" >hf-token)      # paste the token, then Enter
+sbatch -p <cpu queue> --export=ALL,PGR_DIR="$PGR_DIR" prepare.sbatch <service version>
+```
+
+An existing `vllm.sif` of the same version can be copied there before. After an upgrade of
+the service, run the job again with the new version: only its image is replaced.
 
 ## Run
 
