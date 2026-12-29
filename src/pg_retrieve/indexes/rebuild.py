@@ -67,13 +67,9 @@ async def rebuild(
     affected = 0
     if vectors or lexical:
         await _remove(conn, old.id, chunks=chunks, lexical=lexical)
-        if vectors:
-            await store.drop_vector_table(conn, old.id)
-            if new.embed_dim is not None:
-                await store.create_vector_table(
-                    conn, old.id, new.embed_dim, config.index.vector_type
-                )
         affected = await _restate(conn, old.id, new.embed_dim is not None, vectors, server_fill)
+    if vectors:  # last: from here until the commit, searches wait for the table
+        await _replace_vectors(conn, config, old, new)
     removed = [
         name
         for name, gone in (
@@ -156,11 +152,25 @@ async def _remove(
         await stats.forget(conn, index_id)
 
 
+async def _replace_vectors(
+    conn: AsyncConnection[Any], config: Config, old: Index, new: Resolved
+) -> None:
+    vtype = config.index.vector_type
+    if new.embed_dim is None:
+        await store.drop_vector_table(conn, old.id)
+    elif old.embed_dim is None:
+        await store.create_vector_table(conn, old.id, new.embed_dim, vtype)
+    else:
+        await store.reset_vector_table(conn, old.id, new.embed_dim, vtype)
+
+
 async def _restate(
     conn: AsyncConnection[Any], index_id: int, embedded: bool, vectors: bool, server_fill: bool
 ) -> int:
     """The state of every document after the removal, as `fill.settle` would find it, and
-    the queue rows for the server's part; returns how many are not ready."""
+    the queue rows for the server's part; returns how many are not ready. With `vectors`
+    they all go, but later, so the table is not read."""
+    joined = embedded and not vectors
     cur = await conn.execute(
         sql.SQL(
             "WITH have AS (SELECT s.document_id, count(c.id) AS present, count(c.tsv) AS lex,"
@@ -183,11 +193,11 @@ async def _restate(
             embedded=sql.Literal(embedded),
             fill=sql.Literal(server_fill),
             vectors=sql.Literal(vectors),
-            vec=sql.SQL("v.chunk_row_id" if embedded else "c.id"),
+            vec=sql.SQL("v.chunk_row_id" if joined else "NULL"),
             join=sql.SQL("LEFT JOIN {} v ON v.chunk_row_id = c.id").format(
                 store.vector_table(index_id)
             )
-            if embedded
+            if joined
             else sql.SQL(""),
         )
     )

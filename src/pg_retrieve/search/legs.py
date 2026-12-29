@@ -17,6 +17,7 @@ from datetime import datetime
 from typing import Any
 
 from psycopg import AsyncConnection, sql
+from psycopg.errors import LockNotAvailable, UndefinedTable
 
 from pg_retrieve.config import Config
 from pg_retrieve.embedding import Embedder
@@ -32,6 +33,8 @@ _SERVED = (
     " JOIN documents d ON d.id = c.document_id"
 )
 _VECTOR_TYPE = re.compile(r"^(halfvec|vector)\(\d+\)$")
+LOCK_WAIT_MS = 500
+"""How long the vector leg waits for its table while a rebuild replaces the vectors."""
 
 
 @dataclass(frozen=True)
@@ -204,6 +207,21 @@ def _tsquery(lexemes: list[str]) -> sql.Composable:
 # vector (13.5) ------------------------------------------------------------------------------
 
 
+async def _hold_vectors(conn: AsyncConnection[Any], index: Index, wait_ms: int) -> bool:
+    """Keep the vector table as it is until the transaction ends; False when a rebuild has
+    it or removed it. What is read of the index afterwards stays true (3.5)."""
+    try:
+        async with conn.transaction():
+            await _local(conn, "lock_timeout", wait_ms)
+            await conn.execute(
+                sql.SQL("LOCK TABLE {} IN ACCESS SHARE MODE").format(index.vector_table)
+            )
+            await _local(conn, "lock_timeout", 0)
+    except (LockNotAvailable, UndefinedTable):
+        return False
+    return True
+
+
 async def vector_type(conn: AsyncConnection[Any], index: Index) -> str | None:
     """The column type of the index's vectors, such as `halfvec(768)`, or None when the
     index was rebuilt since it was read: the query vector may be of another model (3.5)."""
@@ -226,11 +244,13 @@ async def vector(
     k: int,
 ) -> LegResult:
     cfg = config.search.vec
-    vtype = await vector_type(conn, index)
+    timeout = config.search.db_timeout_ms
+    await _local(conn, "statement_timeout", timeout)
+    held = await _hold_vectors(conn, index, max(1, min(LOCK_WAIT_MS, timeout // 2)))
+    vtype = await vector_type(conn, index) if held else None
     if vtype is None:
         return LegResult([], notes=["an index was rebuilt during the search; no vector hits"])
     q = sql.SQL("({}::real[])::{}").format(sql.Literal(query_vector), sql.SQL(vtype))
-    await _local(conn, "statement_timeout", config.search.db_timeout_ms)
     exact = predicate.active and await _estimate(conn, index, predicate) <= cfg.exact_max
     if exact:
         cur = await conn.execute(

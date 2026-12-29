@@ -26,7 +26,7 @@ EMPTY = sql.SQL("''::tsquery")
 
 @dataclass(frozen=True)
 class LexQuery:
-    score: sql.Composable  # the ORed terms, ranked
+    score: sql.Composable  # the ORed terms, or the phrases' words without any, ranked
     candidates: sql.Composable  # score AND phrases AND NOT exclusions
     constraints: sql.Composable | None  # phrases AND NOT exclusions, if any
     lexemes: sql.Composable  # text[] of the lexemes `score` matches, for BM25 (6.4)
@@ -117,8 +117,15 @@ def _lexemes(norm: Normaliser, text: str) -> sql.Composable:
 
 def build(norm: Normaliser, text: str) -> LexQuery:
     p = parse(text)
-    scored = " ".join(p.terms or p.phrases)  # phrases alone are scored by their words
-    score = _any_token(norm, scored)
+    terms, words = " ".join(p.terms), " ".join(p.phrases)
+    score, lexemes = _any_token(norm, terms), _lexemes(norm, terms)
+    if p.phrases:  # scored by their words when no term is left, stopwords being none
+        score = sql.SQL("(CASE WHEN numnode({0}) > 0 THEN {0} ELSE {1} END)").format(
+            score, _any_token(norm, words)
+        )
+        lexemes = sql.SQL("(CASE WHEN cardinality({0}) > 0 THEN {0} ELSE {1} END)").format(
+            lexemes, _lexemes(norm, words)
+        )
     rest = [_phrase(norm, ph) for ph in p.phrases]
     rest += [
         sql.SQL("!!{}").format(_phrase(norm, e) if is_phrase else _any_token(norm, e))
@@ -128,5 +135,5 @@ def build(norm: Normaliser, text: str) -> LexQuery:
         score,
         _and(score, *rest),
         _and(*rest) if rest else None,
-        _lexemes(norm, scored),
+        lexemes,
     )

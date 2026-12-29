@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as NotYet
@@ -286,6 +287,50 @@ def test_writes_and_deletions_wait_for_a_rebuild(
                     running.result(timeout=0.5)
             running.result(timeout=10)
     assert count(db, "documents") == 0
+
+
+def hybrid(client: TestClient, token: str) -> tuple[list[str], list[str]]:
+    r = client.post("/search", json={"query": "quarks"}, headers=h(token))
+    assert r.status_code == 200, r.text
+    lexical = [x["doc_id"] for x in r.json()["hits"] if x["scores"]["lex"] is not None]
+    return lexical, r.json()["notes"]
+
+
+@pytest.mark.parametrize("settings", [{"embedding": "worker"}, {"chunker_options": {}}])
+def test_searches_go_on_while_a_rebuild_replaces_the_vectors(
+    client: TestClient,
+    filled: str,
+    db: psycopg.Connection,  # noqa: F811
+    settings: dict[str, object],
+) -> None:
+    """Between the last statement of the rebuild and its commit (3.5)."""
+    if "chunker_options" in settings:
+        settings = {"chunker_options": {"target_chars": 1000, "max_chars": 1500}}
+    svc = client.app.state.service  # type: ignore[attr-defined]
+    seen: list[tuple[list[str], list[str]]] = []
+
+    async def change() -> None:
+        async with svc.pool.connection() as conn:
+            cur = await conn.execute("SELECT collection_id FROM indexes")
+            (coll,) = await cur.fetchone()
+            await rebuild_mod.rebuild(conn, svc.config, coll, settings)
+            seen.append(await asyncio.to_thread(hybrid, client, filled))
+
+    assert client.portal is not None
+    client.portal.call(change)
+    ((lexical, notes),) = seen
+    assert lexical == ["small"]
+    assert any("rebuilt during the search" in n for n in notes)
+
+
+def test_the_vector_leg_survives_a_dropped_table(
+    client: TestClient, filled: str, db: psycopg.Connection  # noqa: F811
+) -> None:  # fmt: skip
+    (index_id,) = db.execute("SELECT id FROM indexes").fetchone()  # type: ignore[misc]
+    db.execute(f"DROP TABLE chunk_vectors_{index_id}")
+    lexical, notes = hybrid(client, filled)
+    assert lexical == ["small"]
+    assert any("rebuilt during the search" in n for n in notes)
 
 
 def test_the_rebuild_is_audited(
