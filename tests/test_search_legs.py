@@ -198,6 +198,26 @@ def test_lexical_terms_phrases_and_exclusions(client: TestClient, corpus: str) -
     assert lex(client, corpus, "the of") == []  # stopwords only: no query, no error
 
 
+@pytest.mark.parametrize("ranker", ["ts_rank_cd", "bm25"])
+def test_a_phrase_among_stopwords_is_scored_by_its_words(
+    client: TestClient, corpus: str, ranker: str
+) -> None:
+    client.post(f"/collections/{COLL}/index:refresh-stats", headers=h(corpus))
+
+    def hits(query: str) -> list[tuple[str, float]]:
+        r = search(client, corpus, query=query, mode="lex", lex_ranker=ranker)
+        assert r.status_code == 200, r.text
+        return [(x["doc_id"], x["scores"]["lex"]) for x in r.json()["hits"]]
+
+    alone = hits('"charm quark"')
+    assert [d for d, _ in alone] == ["charm"]
+    assert hits('what is the "charm quark"') == alone
+    assert hits('what is the "charm quark" -lifetime') == []
+    # with a real term the phrase only restricts
+    assert hits('the peak "charm quark"') == hits('peak "charm quark"') != alone
+    assert hits('bottomonium "charm quark"') == []
+
+
 def test_lexical_symbols_meet_their_spellings(client: TestClient, corpus: str) -> None:
     for spelling in ("alpha_s", "αs", "$\\alpha_{S}$"):
         assert sorted(lex(client, corpus, spelling)) == ["alphas", "b-life"], spelling

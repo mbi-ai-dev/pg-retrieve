@@ -281,6 +281,8 @@ async def _search(ctx: Context, who: Caller, req: SearchRequest) -> dict[str, An
             _stage_status(span, "unavailable")
     async with ctx.pool.connection() as conn:
         rows = await _rows(conn, candidates)
+    # chunks replaced or rebuilt since the legs ran are gone; the others move up (13.9)
+    candidates = [f for f in candidates if f.row_id in rows]
     with ctx.tracer.start_as_current_span("search.rerank") as span:
         rerank_status, rerank_scores, finals = await _rerank(ctx, req, candidates, rows)
         _stage_status(span, rerank_status)
@@ -569,9 +571,7 @@ def _hits(
     phrases, terms = _snippet_terms([q.text for q in lex_q] + ([req.query] if req.query else []))
     out: list[dict[str, Any]] = []
     for f in final:
-        r = rows.get(f.row_id)
-        if r is None:  # replaced or rebuilt since the legs ran
-            continue
+        r = rows[f.row_id]
         rel = released(f.collection, r[13])
         hit: dict[str, Any] = {
             "chunk_id": f.chunk_id,

@@ -327,16 +327,40 @@ async def create_vector_table(
     conn: AsyncConnection[Any], index_id: int, dim: int, vtype: str
 ) -> None:
     table = vector_table(index_id)
-    ops = sql.SQL("halfvec_cosine_ops" if vtype == "halfvec" else "vector_cosine_ops")
     await conn.execute(
         sql.SQL(
             "CREATE TABLE {} (chunk_row_id bigint PRIMARY KEY REFERENCES chunks ON DELETE CASCADE,"
             " embedding {}({}) NOT NULL)"
         ).format(table, sql.SQL(vtype), sql.Literal(dim))
     )
+    await _create_hnsw(conn, index_id, vtype)
+
+
+async def reset_vector_table(
+    conn: AsyncConnection[Any], index_id: int, dim: int, vtype: str
+) -> None:
+    """Empty the vector table and give it another column type. Dropping it would lock
+    `chunks`, and with it every search of the service, for its foreign key (3.5)."""
+    table = vector_table(index_id)
+    await conn.execute(sql.SQL("DROP INDEX IF EXISTS {}").format(_hnsw(index_id)))
+    await conn.execute(sql.SQL("TRUNCATE {}").format(table))
+    await conn.execute(
+        sql.SQL("ALTER TABLE {} ALTER COLUMN embedding TYPE {}({})").format(
+            table, sql.SQL(vtype), sql.Literal(dim)
+        )
+    )
+    await _create_hnsw(conn, index_id, vtype)
+
+
+def _hnsw(index_id: int) -> sql.Identifier:
+    return sql.Identifier(f"chunk_vectors_{index_id}_hnsw")
+
+
+async def _create_hnsw(conn: AsyncConnection[Any], index_id: int, vtype: str) -> None:
+    ops = sql.SQL("halfvec_cosine_ops" if vtype == "halfvec" else "vector_cosine_ops")
     await conn.execute(
         sql.SQL("CREATE INDEX {} ON {} USING hnsw (embedding {})").format(
-            sql.Identifier(f"chunk_vectors_{index_id}_hnsw"), table, ops
+            _hnsw(index_id), vector_table(index_id), ops
         )
     )
 

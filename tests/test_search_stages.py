@@ -10,6 +10,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from test_search_legs import COLL, MODEL, corpus, embedders, search  # noqa: F401
 
 from pg_retrieve.chat import Answer, ChatError
+from pg_retrieve.search import pipeline
 
 pytestmark = pytest.mark.db
 
@@ -203,3 +204,22 @@ def test_content_capture(
     a = dict(top.attributes or {})
     assert a["pg_retrieve.search.query"] == "lifetime"
     assert "charm lifetime" in tuple(a["pg_retrieve.search.lex_texts"])  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("rerank", [False, True])
+def test_a_chunk_replaced_during_the_search_is_left_out(
+    client: TestClient, corpus: str, monkeypatch: pytest.MonkeyPatch, rerank: bool  # noqa: F811
+) -> None:  # fmt: skip
+    before = search(client, corpus, query="lifetime quark", rerank=rerank).json()["hits"]
+    gone = before[0]["chunk_id"]
+    read = pipeline._rows
+
+    async def replaced(conn: Any, candidates: Any) -> dict[int, Any]:
+        await conn.execute("DELETE FROM chunks WHERE chunk_id = %s", (gone,))
+        return await read(conn, candidates)
+
+    monkeypatch.setattr(pipeline, "_rows", replaced)
+    r = search(client, corpus, query="lifetime quark", rerank=rerank, limit=1)
+    assert r.status_code == 200, r.text
+    assert r.json()["stages"]["rerank"] == ("ok" if rerank else "off")
+    assert [x["chunk_id"] for x in r.json()["hits"]] == [before[1]["chunk_id"]]  # moved up

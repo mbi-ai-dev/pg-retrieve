@@ -952,7 +952,8 @@ depends on them. Body, all fields optional:
   | chunker or its options | chunks, vectors and lexical data; served chunk ids go to `chunk_history` | a document is found again as it is processed |
 
   Changes of the first two kinds together remove both vectors and lexical data and keep
-  the chunks. A new embedding model gets a new vector table with its HNSW index (9.2).
+  the chunks. A new embedding model gets an empty vector table of its dimension with a new HNSW
+  index (9.2).
   Chunks of a version still being built, and of the older version it was to replace, are
   removed in every case, so that no document serves a mixture; it starts again from the
   stored text.
@@ -967,6 +968,15 @@ depends on them. Body, all fields optional:
   it with the one they began with, so a query vector of the old model is not compared with
   new vectors either; that search reports no vector hits and says why. Writers take a
   shared lock on the row, always after the document's, and the rebuild an exclusive one.
+- **Searches during the rebuild's own transaction.** It works on chunks and document
+  states first and replaces the vectors last, since that locks the vector table until the
+  commit. The table is kept: emptied, and its column and HNSW index changed to the new
+  dimension. Dropping it would lock `chunks` too, for the foreign key, and so stop every
+  search of every collection; only a change to `embedding: null` does that, for the moment
+  of the commit. The vector leg locks its table in shared mode before it compares
+  `revision`, so nothing changes under it. When it does not get the lock within half a
+  second, or the table is gone, it reports no vector hits as above, and the lexical
+  results stand.
 - **Search is degraded until the rebuild completes**, as the table says, and there is no
   way back except another rebuild or a backup. The response says how many documents are
   affected; `GET /collections/{c}/index` shows the progress. When a gap is not
@@ -2140,8 +2150,8 @@ document_changes(seq bigserial PRIMARY KEY, collection_id, doc_id, version NULL,
   is only the lexical data of kept chunks, 3.5), `attempts`, `lease_until` (a claim or a retry delay) and
   `n_chunks` (the count announced by chunk batches, 10.4), and `truncated` (chunks of
   the current version counted as truncated, 12.8).
-- **Vectors** live in one table per index, created with the index and replaced when a
-  rebuild changes the embedding model (3.5), because the dimension is a column type: `chunk_vectors_<index_id>` with a `halfvec` or `vector` column
+- **Vectors** live in one table per index, created with the index and emptied when a
+  rebuild changes the embedding model (3.5). The dimension is part of the column type: `chunk_vectors_<index_id>` with a `halfvec` or `vector` column
   (config `index.vector_type`, default `halfvec`) and an HNSW index with cosine distance.
   The service needs `CREATE` rights in its own schema, not superuser rights.
 - **`chunk_history`** records, for chunks that a new version or a rebuild with another
@@ -3302,7 +3312,8 @@ The plan is the list of queries each leg runs. Every query carries a weight for 
   with a leading `-` is excluded. Phrases and exclusions restrict the candidates
   (`tsv @@`) without adding to the score (6.4); the remaining terms are ORed and scored.
   The normaliser of the index (2) runs on every term and phrase. A query of phrases
-  alone is scored by their words. A phrase whose tokens are partly prose and partly
+  alone, or whose other terms are all stopwords (`what is the "b quark"`), is scored by
+  their words. A phrase whose tokens are partly prose and partly
   symbols cannot be matched by position, since the two are separate parts of the
   tsvector (2.4); it then requires all its tokens. An excluded phrase excludes the
   phrase, an excluded term any of its tokens. A query of stopwords only finds nothing.
@@ -3521,6 +3532,8 @@ Optional, with the backend from configuration (CLAUDE.md "No dedicated reranker"
   up. Hits from adjacent, overlapping chunks of one document both count. The limit is
   applied at the cut of 13.6.
 - **Limit.** `limit` hits (default 10, at most 50), in final order.
+- **Replaced chunks.** A candidate whose chunk was replaced or removed after the legs ran
+  is dropped before rerank, and the next ones move up.
 - **Snippet.** With `text: snippet`, up to `search.snippet_chars` (default 300) of the
   chunk, centred on the first occurrence of a lexical query term or phrase (compared
   case-insensitively on the raw text), or the chunk start when none occurs; cut at word
@@ -3553,7 +3566,8 @@ Optional, with the backend from configuration (CLAUDE.md "No dedicated reranker"
   stages have their own timeouts and fall back as above, so a slow endpoint degrades
   the result instead of failing it. The database legs have a statement timeout of
   `search.db_timeout_ms` (default 5,000); a leg that times out fails the request with
-  503, since a result without it would be misleading.
+  503, since a result without it would be misleading. A vector leg that finds its table
+  locked by a rebuild does not time out but reports no hits (3.5).
 - **Concurrency.** The lists of one request run in parallel, each on its own pooled
   connection and transaction, at most `search.leg_concurrency` (default 4) at a time.
   The request itself holds none meanwhile, nor during expansion, embedding and rerank:
