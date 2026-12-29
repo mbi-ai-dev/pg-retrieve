@@ -12,8 +12,8 @@ from typing import Any
 
 
 def normalise_text(text: str) -> str:
-    """Line endings as the server stores them: ``\\n`` only."""
-    return text.replace("\r\n", "\n").replace("\r", "\n")
+    """The text as the server stores it: line endings ``\\n`` only, no byte order mark."""
+    return text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
 
 
 def content_hash(text: str) -> str:

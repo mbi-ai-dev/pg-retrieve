@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from fastapi import APIRouter, Response
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import Field, field_validator
 
 from pg_retrieve import reading, registry
 from pg_retrieve.api.deps import CallerDep, ConnDep, Service, ServiceDep
@@ -21,14 +21,11 @@ from pg_retrieve.auth.model import (
 )
 from pg_retrieve.documents import store as documents_store
 from pg_retrieve.indexes import store as index_store
+from pg_retrieve.plain import Body
 
 router = APIRouter()
 
 RoleName = Literal["read", "write", "admin"]
-
-
-class Body(BaseModel):
-    model_config = ConfigDict(extra="forbid")
 
 
 # identity and tokens --------------------------------------------------------------------

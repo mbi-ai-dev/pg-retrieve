@@ -10,7 +10,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Query
 from psycopg import AsyncConnection
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
 from pg_retrieve.api.deps import CallerDep, ConnDep, ServiceDep
 from pg_retrieve.api.errors import ApiError, not_found
@@ -23,14 +23,11 @@ from pg_retrieve.embedding.errors import EmbeddingError
 from pg_retrieve.indexes import fill, rebuild, stats
 from pg_retrieve.indexes import store as index_store
 from pg_retrieve.indexes.store import IndexingError
+from pg_retrieve.plain import Body
 
 router = APIRouter()
 # Registered before the document routes, whose `{name:path}/documents` would match it.
 early = APIRouter()
-
-
-class Body(BaseModel):
-    model_config = ConfigDict(extra="forbid")
 
 
 def _error(exc: IndexingError) -> ApiError:
@@ -217,7 +214,7 @@ class ChunkIn(Body):
     char_start: int = Field(ge=0)
     char_end: int = Field(ge=0)
     part: Literal["text", "table"] = "text"
-    heading_path: list[str] = []
+    heading_path: list[str] = Field(default_factory=list)
     text: str
     vector: list[float] | None = None
     truncated: bool = False  # the vector is of a shortened input (12.8)

@@ -36,7 +36,7 @@ from starlette.datastructures import Headers
 from starlette.types import Receive, Scope, Send
 
 import pg_retrieve
-from pg_retrieve import reading
+from pg_retrieve import plain, reading
 from pg_retrieve.api.deps import Service, authenticate, bearer, with_agent_token
 from pg_retrieve.api.errors import BEARER_INVALID, ApiError
 from pg_retrieve.auth.model import Caller
@@ -117,9 +117,17 @@ InCollection = Annotated[
 
 
 class _Server(MCPServer):
-    """`resources/list` per caller and paginated; the SDK lists only registered resources."""
+    """`resources/list` per caller and paginated, where the SDK lists only registered
+    resources; and tool arguments checked for what cannot be stored."""
 
     page_size = 100
+
+    async def call_tool(
+        self, name: str, arguments: dict[str, Any], context: Context | None = None
+    ) -> Any:
+        if (found := plain.problem(arguments)) is not None:  # as HTTP bodies (11.1)
+            return _error("invalid", found)
+        return await super().call_tool(name, arguments, context)
 
     async def _handle_list_resources(
         self, ctx: ServerRequestContext[Any], params: PaginatedRequestParams | None

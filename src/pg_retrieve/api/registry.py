@@ -10,7 +10,6 @@ import json
 from typing import Any
 
 from fastapi import APIRouter, Request, Response
-from pydantic import BaseModel, ConfigDict
 
 from pg_retrieve import normalising, registry
 from pg_retrieve.api.deps import CallerDep, ConnDep, Service, ServiceDep
@@ -19,6 +18,7 @@ from pg_retrieve.api.routes import registry_error, require
 from pg_retrieve.auth import store as auth_store
 from pg_retrieve.auth.model import Caller, Role
 from pg_retrieve.normalising import cases
+from pg_retrieve.plain import Body
 from pg_retrieve.registry import Kind
 
 router = APIRouter()
@@ -33,7 +33,7 @@ async def _body(request: Request, svc: Service) -> Any:
         raise ApiError(413, "too_large", f"the body exceeds {limit} bytes")
     try:
         return json.loads(raw)
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (ValueError, RecursionError) as exc:
         raise ApiError(422, "invalid", f"the body is not JSON: {exc}") from exc
 
 
@@ -162,8 +162,7 @@ def _add(kind: Kind) -> None:
 # checking a lexicon with a cases file (2.5) -------------------------------------------
 
 
-class CheckBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class CheckBody(Body):
     lexicon: str | dict[str, Any] | None = None  # name@version, or the lexicon itself
     cases: dict[str, Any]
     normaliser: str = "physics"
