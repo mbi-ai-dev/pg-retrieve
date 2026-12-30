@@ -204,6 +204,9 @@ class Lookups:
     client: httpx.AsyncClient | None = None
     _cache: dict[tuple[str, str], tuple[set[str], datetime, float]] = field(default_factory=dict)
     _state: dict[str, _State] = field(default_factory=dict)
+    _running: dict[tuple[str, str, int], asyncio.Task[list[Membership]]] = field(
+        default_factory=dict
+    )
 
     async def close(self) -> None:
         if self.client is not None:
@@ -244,6 +247,16 @@ class Lookups:
         hit = self._cache.get(key)
         if hit is not None and hit[2] > time.monotonic():
             return [Membership(n, s.key, hit[1]) for n in sorted(hit[0])]
+        # requests at the same time share one lookup; one that is cancelled leaves it running
+        run = (s.key, username, principal_id)
+        task = self._running.get(run)
+        if task is None:
+            task = asyncio.create_task(self._fresh(s, principal_id, username))
+            self._running[run] = task
+            task.add_done_callback(lambda _: self._running.pop(run, None))
+        return await asyncio.shield(task)
+
+    async def _fresh(self, s: Source, principal_id: int, username: str) -> list[Membership]:
         state = self._state.setdefault(s.key, _State())
         try:
             names = await asyncio.wait_for(s.lookup(username), s.timeout_s)
@@ -254,7 +267,7 @@ class Lookups:
             return await self._stored(s.key, principal_id)
         state.error = None
         now = datetime.now(UTC)
-        self._cache[key] = (names, now, time.monotonic() + self.auth.group_cache_ttl)
+        self._cache[(s.key, username)] = (names, now, time.monotonic() + self.auth.group_cache_ttl)
         await self._store(s.key, principal_id, names)
         return [Membership(n, s.key, now) for n in sorted(names)]
 
@@ -262,6 +275,11 @@ class Lookups:
         if self.pool is None:
             return
         async with self.pool.connection() as conn:
+            cur = await conn.execute(  # another replica may be storing them too
+                "SELECT 1 FROM principals WHERE id = %s FOR NO KEY UPDATE", (principal_id,)
+            )
+            if await cur.fetchone() is None:  # deleted meanwhile
+                return
             await conn.execute(
                 "DELETE FROM principal_groups WHERE principal_id = %s AND source = %s",
                 (principal_id, source),

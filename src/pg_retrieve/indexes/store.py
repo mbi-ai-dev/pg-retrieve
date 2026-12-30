@@ -369,10 +369,17 @@ async def drop_vector_table(conn: AsyncConnection[Any], index_id: int) -> None:
     await conn.execute(sql.SQL("DROP TABLE IF EXISTS {}").format(vector_table(index_id)))
 
 
-async def before_collection_delete(conn: AsyncConnection[Any], collection_id: int) -> None:
-    """Drop the vector table, which the deletion does not cascade to. The lock waits for
-    a rebuild that may be creating another one."""
-    await drop_vector_table(conn, (await get(conn, collection_id, "rebuild")).id)
+async def delete_collection(conn: AsyncConnection[Any], collection_id: int) -> None:
+    """Delete a collection the caller has locked (`documents.store.lock_collection`), with
+    everything in it. Taking the locks in the order of 10.2 waits for work in progress."""
+    await conn.execute(
+        "SELECT 1 FROM documents WHERE collection_id = %s ORDER BY id FOR UPDATE",
+        (collection_id,),
+    )
+    index = await get(conn, collection_id, "rebuild")
+    await conn.execute("DELETE FROM collections WHERE id = %s", (collection_id,))
+    # not part of the cascade, and last: it locks `chunks` until the commit (3.5)
+    await drop_vector_table(conn, index.id)
 
 
 async def counts(conn: AsyncConnection[Any], index_id: int) -> dict[str, Any]:

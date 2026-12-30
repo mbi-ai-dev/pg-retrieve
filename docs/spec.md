@@ -421,7 +421,8 @@ this step.
 1. A bearer value with three dot-separated parts is a JWT; one starting with `pgr_` is a
    pg-retrieve token (1.7). Anything else is 401.
 2. The `iss` claim, read without verification, selects the issuer whose discovery
-   `issuer` equals it exactly. No match: 401.
+   `issuer` equals it exactly. When none does, the issuers that could not be read yet are
+   tried again, at most once a minute each; still no match: 401.
 3. The header's `kid` selects the key (refetching as above). The signature is verified
    with an algorithm from `algorithms` that fits the key type.
 4. `iss`, `exp` and `sub` are required. `aud` (a string or a list) must contain one of
@@ -469,6 +470,9 @@ Lookup results are cached in process per source and user name for
 `confirmed_at` now. When a lookup fails, the stored rows of that source are used while
 `confirmed_at` is younger than `auth.lookup_stale_max`; after that the source gives
 nothing (fail closed), as in 1.4. `/ready` lists each source's last failure.
+Requests that need the same lookup at the same time share one, and its result. Replicas
+can still store a result for one principal at once, so storing it locks the principal's
+row.
 
 **The `ldap` source.**
 
@@ -510,8 +514,9 @@ an httpx mock for Authentik. No network.
 **Settled when implementing (2026-12-05).**
 
 - Until its discovery document has been read, an issuer is matched by its discovery URL
-  without `/.well-known/openid-configuration`, so a token of an issuer that was down at
-  start gets 503, not 401.
+  without `/.well-known/openid-configuration`, a trailing slash in either being ignored
+  (Authentik's `iss` has one), so a token of an issuer that was down at start gets 503,
+  not 401. Once the document is read, only its `issuer` counts, exactly.
 - A token without `kid` is accepted only when the issuer publishes exactly one signing
   key. JWKS entries with `use` other than `sig` are skipped.
 - A claim source's rows in `principal_groups` have `source` `claim:<path>`; static
@@ -970,7 +975,8 @@ depends on them. Body, all fields optional:
   finishes. The index row counts its rebuilds (`revision`): queue work and searches compare
   it with the one they began with, so a query vector of the old model is not compared with
   new vectors either; that search reports no vector hits and says why. Writers take a
-  shared lock on the row, always after the document's, and the rebuild an exclusive one.
+  shared lock on the row, always after the document's, and the rebuild an exclusive one
+  (the order of all locks: 10.2).
 - **Searches during the rebuild's own transaction.** It works on chunks and document
   states first and replaces the vectors last, since that locks the vector table until the
   commit. The table is kept: emptied, and its column and HNSW index changed to the new
@@ -1594,7 +1600,10 @@ A profile is a JSON object:
   and the list of problems, and nothing changes. Conflicts of derived aliases are
   warnings here too (7.4), returned as `warnings`: an alias goes to the document that was
   given it, else to its present holder, else to the first by `doc_id`. Two documents given
-  aliases that the new profile makes equal are a problem, as in a write.
+  aliases that the new profile makes equal are a problem, as in a write. The change locks
+  the collection's row first, which every write of a document holds shared: it waits for
+  writes in progress, and later ones derive with the new profile, so no document keeps
+  fields of the old one.
 - **Profile validation** (decided 2026-11-29): `fields` maps names
   (`[a-z][a-z0-9_]*`) to a `type` from 7.3 and an optional `from` path; `aliases` maps
   schemes to a `from` path and `normalise` steps from 7.4, `replace:` only in service
@@ -2321,6 +2330,14 @@ ids, for pruning (10.5).
   anything else is a 422.
 - **Conditional writes.** `if_version` on `PUT` and `If-Match` on `DELETE` both answer a
   mismatch with 409 and the current `version`; a `DELETE` of a missing document is 404.
+- **Order of locks.** The collection's row, then the document's, then the index's, then
+  the document's index state. Writes and deletions of documents hold the first shared; a
+  profile change (7.2) and the deletion of the collection hold it exclusively.
+- **Deleting a collection** waits for the work in progress on it, by that order; a write
+  that comes later gets 404. The vector table is dropped last, as that locks `chunks` and
+  so every search of the service until the commit (3.5). This deletion,
+  `documents:delete` and a rebuild (3.5) may remove more chunks than fit into
+  `database.statement_timeout_ms`, so their statements may take 30 minutes instead.
 - **Pruning.** `documents:delete` takes `{"doc_ids": [...], "force": false}` and applies the
   guard of 10.5: more than `ingest.prune_max_fraction` of the collection is refused (409)
   without `force`. Ids that do not exist are reported, not an error.
@@ -2521,6 +2538,14 @@ collection's index with vectors made by a model server next to it, usually vLLM 
   for the next call; it is the way for a package running as a separate client to learn
   what changed (8.8 item 4). Rows are kept for `changes.retention_days` (default 30); a
   cursor older than that gets 410 and the client lists the collection with `diff`.
+- **No change is skipped** (decided 2026-12-30). `seq` is given at the insert, but a row is
+  visible from the commit, so a higher number can appear before a lower one. A write
+  therefore takes a shared advisory lock on the last `seq` given out before it adds its
+  first row. The feed reads that number, then the lowest one locked, and returns nothing
+  above either: a write in progress holds back what follows it, also in other
+  collections, until it ends. Nothing waits for a lock. Ordering the writes themselves
+  was rejected, since one cursor covers all collections and a lock for all of them would
+  put ingestion in a queue.
 
 ### 10.7 The generic ingest CLI
 

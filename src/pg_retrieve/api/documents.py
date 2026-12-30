@@ -17,7 +17,7 @@ from pg_retrieve.api.errors import ApiError, not_found, service_error
 from pg_retrieve.api.routes import require
 from pg_retrieve.auth import store as auth_store
 from pg_retrieve.auth.model import Role
-from pg_retrieve.documents import store
+from pg_retrieve.documents import feed, store
 from pg_retrieve.documents.store import DocumentError, PutRequest
 from pg_retrieve.indexes import fill
 from pg_retrieve.indexes.store import IndexingError
@@ -267,7 +267,7 @@ async def changes(
         scope = {visible[collection][0].id: collection}
     else:
         scope = {c.id: n for n, (c, _) in visible.items()}
-    rows, nxt = await store.changes(conn, scope, after, limit)
+    rows, nxt = await feed.changes(conn, scope, after, limit)
     return {"changes": rows, "next": nxt}
 
 

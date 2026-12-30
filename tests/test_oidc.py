@@ -136,6 +136,35 @@ def test_unreachable_issuer_is_unavailable_not_invalid() -> None:
     run(go())
 
 
+@pytest.mark.parametrize("iss", [f"{ISSUER}/", "https://sso.test/"])
+def test_an_issuer_down_at_start_is_found_once_it_is_back(
+    iss: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Authentik's `iss` ends in a slash, or names the host only."""
+    idp = TestIssuer()
+    idp.issuer, idp.down = iss, True
+    v = verifier(idp)
+    clock = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+
+    async def go() -> None:
+        await v.load_all()
+        if iss == f"{ISSUER}/":  # recognised even while it is down
+            with pytest.raises(IssuerUnavailableError):
+                await v.verify(idp.token())
+        idp.down = False
+        fetched = len(idp.requests)
+        with pytest.raises((IssuerUnavailableError, InvalidTokenError)):
+            await v.verify(idp.token())
+        assert len(idp.requests) == fetched  # within the minute: no request
+        clock[0] += 61
+        assert (await v.verify(idp.token())).issuer == "test"
+        with pytest.raises(InvalidTokenError):  # once read, the issuer counts exactly
+            await v.verify(idp.token(iss=iss.rstrip("/")))
+
+    run(go())
+
+
 def test_claim_groups_and_jwt_form() -> None:
     claims = {"groups": ["a", "", 3], "realm_access": {"roles": "admin"}}
     assert claim_groups(claims, "groups", "sso:") == {"sso:a"}

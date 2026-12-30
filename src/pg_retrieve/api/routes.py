@@ -19,6 +19,7 @@ from pg_retrieve.auth.model import (
     valid_collection_name,
     valid_pattern,
 )
+from pg_retrieve.db.timeouts import allow_long
 from pg_retrieve.documents import store as documents_store
 from pg_retrieve.indexes import store as index_store
 from pg_retrieve.plain import Body
@@ -279,6 +280,8 @@ async def change_collection(
 ) -> Any:
     """Description and profile; a profile change re-derives every document (7.2)."""
     coll, role = await require(svc, conn, who, name, Role.ADMIN, "collection.change")
+    if not await documents_store.lock_collection(conn, coll.id):  # deleted meanwhile
+        raise not_found("collection")
     detail: dict[str, Any] = {}
     warnings: list[str] = []
     if body.description is not None:
@@ -311,8 +314,10 @@ async def change_collection(
 @router.delete("/collections/{name:path}", status_code=204)
 async def delete_collection(name: str, who: CallerDep, conn: ConnDep, svc: ServiceDep) -> Response:
     coll, _ = await require(svc, conn, who, name, Role.ADMIN, "collection.delete")
-    await index_store.before_collection_delete(conn, coll.id)
-    await conn.execute("DELETE FROM collections WHERE id = %s", (coll.id,))
+    await allow_long(conn)
+    if not await documents_store.lock_collection(conn, coll.id):  # deleted meanwhile
+        raise not_found("collection")
+    await index_store.delete_collection(conn, coll.id)
     await store.audit(conn, who.principal_id, "collection.delete", "ok", collection=name)
     return Response(status_code=204)
 

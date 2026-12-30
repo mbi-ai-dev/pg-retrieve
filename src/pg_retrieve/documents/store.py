@@ -14,8 +14,9 @@ from pg_retrieve import plain, profiles
 from pg_retrieve.access import StoredText
 from pg_retrieve.auth import store as auth_store
 from pg_retrieve.client.hashing import content_hash, normalise_text, payload_hash
+from pg_retrieve.db.timeouts import allow_long
 from pg_retrieve.documents import aliases as alias_store
-from pg_retrieve.documents import outline
+from pg_retrieve.documents import feed, outline
 from pg_retrieve.documents.parse import count_lines, split_frontmatter, title_of
 
 
@@ -64,6 +65,23 @@ async def collection_profile(conn: AsyncConnection[Any], collection_id: int) -> 
     return dict(row[0]) if row else profiles.BUILTIN["generic"]
 
 
+async def _hold_collection(conn: AsyncConnection[Any], collection_id: int) -> None:
+    """Keep the collection and its profile as they are until the transaction ends; taken
+    before any document's lock (10.2)."""
+    cur = await conn.execute("SELECT 1 FROM collections WHERE id = %s FOR SHARE", (collection_id,))
+    if await cur.fetchone() is None:  # deleted since the access check
+        raise DocumentError(404, "not_found", "collection not found")
+
+
+async def lock_collection(conn: AsyncConnection[Any], collection_id: int) -> bool:
+    """Wait for all writes of the collection's documents and stop new ones (10.2); False
+    when it is gone. References to the row, as in `chunk_history`, stay possible."""
+    cur = await conn.execute(
+        "SELECT 1 FROM collections WHERE id = %s FOR NO KEY UPDATE", (collection_id,)
+    )
+    return await cur.fetchone() is not None
+
+
 def _check_pages(pages: list[dict[str, int | None]], length: int) -> list[str]:
     """Offsets ascend; pages are from 1 or null (9.2, 10.2)."""
     problems: list[str] = []
@@ -107,6 +125,7 @@ async def put(
     version = content_hash(text)
     metadata_hash = payload_hash(req.metadata, req.aliases, req.pages, req.source)
 
+    await _hold_collection(conn, collection_id)
     cur = await conn.execute(
         "SELECT id, version, metadata_hash, title FROM documents"
         " WHERE collection_id = %s AND doc_id = %s FOR NO KEY UPDATE",
@@ -178,6 +197,7 @@ async def put(
     stored = await cur.fetchone()
     assert stored is not None
     document_id = int(stored[0])
+    await feed.announce(conn)
     conflicts, skipped = await alias_store.assign(
         conn, collection_id, document_id, given.aliases, derived.aliases
     )
@@ -185,7 +205,7 @@ async def put(
         raise DocumentError(
             422, "invalid_document", "the document was rejected", problems=_taken(conflicts)
         )
-    await _change(conn, collection_id, doc_id, version, "put")
+    await feed.add(conn, collection_id, doc_id, version, "put")
     await auth_store.audit(
         conn, principal_id, "document.put", "ok", object_id=doc_id, detail={"version": version}
     )
@@ -204,15 +224,6 @@ async def put(
 
 def _taken(held: dict[alias_store.Alias, str]) -> list[str]:
     return [f"alias {alias_store.name(a)} is held by {d}" for a, d in sorted(held.items())]
-
-
-async def _change(
-    conn: AsyncConnection[Any], collection_id: int, doc_id: str, version: str | None, op: str
-) -> None:
-    await conn.execute(
-        "INSERT INTO document_changes (collection_id, doc_id, version, op) VALUES (%s, %s, %s, %s)",
-        (collection_id, doc_id, version, op),
-    )
 
 
 # reading ------------------------------------------------------------------------------
@@ -293,6 +304,7 @@ async def delete(
     principal_id: int,
     if_match: str | None,
 ) -> None:
+    await _hold_collection(conn, collection_id)
     cur = await conn.execute(
         "SELECT id, version FROM documents WHERE collection_id = %s AND doc_id = %s"
         " FOR NO KEY UPDATE",
@@ -306,8 +318,9 @@ async def delete(
     released = await alias_store.release(conn, collection_id, [row[0]])
     await _hold_index(conn, collection_id)
     await conn.execute("DELETE FROM documents WHERE id = %s", (row[0],))
+    await feed.announce(conn)
     await alias_store.hand_over(conn, collection_id, released)
-    await _change(conn, collection_id, doc_id, None, "delete")
+    await feed.add(conn, collection_id, doc_id, None, "delete")
     await auth_store.audit(conn, principal_id, "document.delete", "ok", object_id=doc_id)
 
 
@@ -324,6 +337,8 @@ async def delete_many(
     max_fraction: float,
     force: bool,
 ) -> dict[str, Any]:
+    await allow_long(conn)
+    await _hold_collection(conn, collection_id)
     cur = await conn.execute(
         "SELECT count(*) FROM documents WHERE collection_id = %s", (collection_id,)
     )
@@ -351,9 +366,10 @@ async def delete_many(
     released = await alias_store.release(conn, collection_id, ids)
     await _hold_index(conn, collection_id)
     await conn.execute("DELETE FROM documents WHERE id = ANY(%s)", (ids,))
+    await feed.announce(conn)
     await alias_store.hand_over(conn, collection_id, released)
     for doc_id in present:
-        await _change(conn, collection_id, doc_id, None, "delete")
+        await feed.add(conn, collection_id, doc_id, None, "delete")
     await auth_store.audit(
         conn, principal_id, "document.delete_many", "ok", detail={"count": len(present)}
     )
@@ -389,21 +405,6 @@ async def diff(
     return out
 
 
-async def changes(
-    conn: AsyncConnection[Any], collection_ids: dict[int, str], after: int, limit: int
-) -> tuple[list[dict[str, Any]], int]:
-    async with conn.cursor(row_factory=dict_row) as cur:
-        await cur.execute(
-            "SELECT seq, collection_id, doc_id, version, op, at FROM document_changes"
-            " WHERE seq > %s AND collection_id = ANY(%s) ORDER BY seq LIMIT %s",
-            (after, list(collection_ids), limit),
-        )
-        rows = list(await cur.fetchall())
-    for r in rows:
-        r["collection"] = collection_ids[r.pop("collection_id")]
-    return rows, (rows[-1]["seq"] if rows else after)
-
-
 # profile changes (7.2) ---------------------------------------------------------------------
 
 
@@ -414,6 +415,7 @@ async def rederive(
 
     Returns problems and warnings; when there are no problems, the new values are written.
     Aliases given in a payload are kept (re-normalised by the new profile's schemes).
+    The caller holds `lock_collection`, so no document is written meanwhile.
     """
     await conn.execute(  # in the order of delete_many, before reading them
         "SELECT 1 FROM documents WHERE collection_id = %s ORDER BY id FOR NO KEY UPDATE",

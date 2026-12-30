@@ -14,11 +14,9 @@ from typing import Any
 from psycopg import AsyncConnection, sql
 
 from pg_retrieve.config import Config
+from pg_retrieve.db.timeouts import allow_long
 from pg_retrieve.indexes import stats, store
 from pg_retrieve.indexes.store import Index, Resolved
-
-TIMEOUT_S = 1800
-"""The statement timeout of a rebuild: deleting many chunks outlasts a request's."""
 
 
 @dataclass(frozen=True)
@@ -38,7 +36,7 @@ async def rebuild(
     server_fill: bool = True,
 ) -> Rebuilt:
     """Apply `given` (names of `store.FIELDS`) over the stored settings."""
-    await conn.execute("SELECT set_config('statement_timeout', %s, true)", (f"{TIMEOUT_S}s",))
+    await allow_long(conn)
     old = await store.get(conn, collection_id, "rebuild")
     new = await store.resolve(
         conn,

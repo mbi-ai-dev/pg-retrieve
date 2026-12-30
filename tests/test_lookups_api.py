@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import psycopg
@@ -92,3 +93,22 @@ def test_lookup_result_replaces_stored_groups(
     assert groups(me) == {("egroup:delphi-members", "ldap:egroup")}
     stored = db.execute("SELECT group_name FROM principal_groups WHERE source = 'ldap:egroup'")
     assert stored.fetchall() == [("egroup:delphi-members",)]
+
+
+def test_replicas_store_the_same_lookup_at_once(
+    client: TestClient, idp: TestIssuer, db: Any
+) -> None:
+    jwt = idp.token(preferred_username="alice")
+    client.get("/me", headers=h(jwt))
+    (alice,) = db.execute("SELECT id FROM principals WHERE subject LIKE 'test:%'").fetchone()
+    lookups = client.app.state.service.lookups  # type: ignore[attr-defined]
+    names = {f"egroup:g{i}" for i in range(50)}
+
+    async def store() -> None:  # what each replica does, past the sharing in one process
+        await asyncio.gather(*(lookups._store("ldap:egroup", alice, names) for _ in range(8)))
+        await lookups._store("ldap:egroup", alice + 1000, names)  # deleted meanwhile
+
+    assert client.portal is not None
+    for _ in range(5):
+        client.portal.call(store)
+    assert db.execute("SELECT count(*) FROM principal_groups").fetchone() == (50,)
