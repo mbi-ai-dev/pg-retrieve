@@ -16,7 +16,7 @@ from typing import Any
 
 import httpx
 import psycopg
-from fastapi import APIRouter, FastAPI
+from fastapi import APIRouter, Depends, FastAPI
 from fastapi.responses import JSONResponse
 from opentelemetry import context as otel_context
 from opentelemetry import trace
@@ -33,7 +33,7 @@ from pg_retrieve.api import documents, errors, indexes
 from pg_retrieve.api import reading as reading_api
 from pg_retrieve.api import registry as registry_api
 from pg_retrieve.api import search as search_api
-from pg_retrieve.api.deps import CallerDep, Service, ServiceDep
+from pg_retrieve.api.deps import CallerDep, Service, ServiceDep, storable_parameters
 from pg_retrieve.api.routes import router
 from pg_retrieve.auth import lookups
 from pg_retrieve.auth.oidc import Verifier
@@ -167,7 +167,7 @@ def create_app(
     )
     app.add_middleware(TraceMiddleware, tracer=tel.tracer)
     errors.install(app)
-    api = APIRouter(prefix=base)
+    api = APIRouter(prefix=base, dependencies=[Depends(storable_parameters)])
     api.include_router(indexes.early)  # .../index/documents
     api.include_router(documents.router)  # before the routes ending in {name:path}
     api.include_router(indexes.router)

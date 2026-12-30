@@ -29,6 +29,7 @@ from pg_retrieve.embedding import Embedder
 from pg_retrieve.embedding.errors import EmbeddingError
 from pg_retrieve.indexes.store import Index, normaliser_for
 from pg_retrieve.normalising import Normaliser
+from pg_retrieve.plain import Body
 from pg_retrieve.search import fusion, legs, lexquery
 from pg_retrieve.search import scope as scope_mod
 from pg_retrieve.search.expansion import Expander, Expansion, ExpansionError
@@ -51,10 +52,8 @@ class LegWeightsRequest(BaseModel):
     vec: float | None = Field(None, gt=0, le=10)
 
 
-class SearchRequest(BaseModel):
+class SearchRequest(Body):
     """The body of `POST /search` and the MCP `search` tool (4.4, 11.3, 13.1)."""
-
-    model_config = ConfigDict(extra="forbid")
 
     query: QueryText | None = None
     lex: list[QueryText] = Field(default_factory=list, max_length=4)

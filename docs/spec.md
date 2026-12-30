@@ -726,6 +726,8 @@ can change the vocabulary without code or a redeploy:
   word boundaries, with any run of whitespace between its words. Aliases are applied
   before the other prose rules, and the canonical token is used as written (no `x`
   suffix is added).
+- A sign after a particle that `charges` does not name is not a charge, and the text stays
+  as it is.
 - The `version` field inside the file is informative. The normaliser's `version` is
   `physics-<code version>-<lexicon hash>`, where the hash is the first 12 hex digits of
   the SHA-256 of the canonical JSON (sorted keys, no whitespace), so equal content gives
@@ -835,7 +837,8 @@ The response of an upload and a fetch carries `name`, `version`, `hash`, `scope`
 - **References** are `name@<n>` or `name@latest`. A collection's own object of that name
   wins over a service one.
 - **Shape** (2.3): every section optional; unknown sections rejected; tables of strings
-  where 2.3 shows them. An `aliases` entry between slashes is a regex: it must compile,
+  where 2.3 shows them. The keys of `greek` are single letters, and no alias phrase is
+  empty. An `aliases` entry between slashes is a regex: it must compile,
   and is accepted only in service lexicons.
 
 ### 2.7 Decisions taken
@@ -1595,7 +1598,9 @@ A profile is a JSON object:
 - **Profile validation** (decided 2026-11-29): `fields` maps names
   (`[a-z][a-z0-9_]*`) to a `type` from 7.3 and an optional `from` path; `aliases` maps
   schemes to a `from` path and `normalise` steps from 7.4, `replace:` only in service
-  profiles and with a regex that compiles. Other top-level parts are kept unchecked.
+  profiles and with a regex that compiles and a replacement that fits it. `search` and
+  `listing` hold only the keys of 7.5, with the types given there. Other top-level parts
+  are kept unchecked.
   Profiles are stored, versioned, referenced and uploaded exactly as lexicons (2.6), with
   the same idempotent upload; the built-ins are registered at start-up as service
   profiles. A version a collection uses cannot be deleted.
@@ -2100,13 +2105,13 @@ document_changes(seq bigserial PRIMARY KEY, collection_id, doc_id, version NULL,
 ```
 
 - **`text`** is the Markdown file as stored, frontmatter included, with line endings
-  normalised to `\n`. Line numbers count its lines (4.6).
+  normalised to `\n` and without a byte order mark at the start. Line numbers count its lines (4.6).
 - **`version`** is the SHA-256 of `text` in hex. It changes when the text or the
   frontmatter changes. `metadata_hash` is the SHA-256 of the canonical JSON (sorted keys,
   no whitespace, UTF-8) of the payload objects `metadata`, `aliases`, `pages` and `source`
   (absent ones as `null`), so a card update changes it without changing `version`, and a
   client can compute it without parsing frontmatter. A shared client library provides
-  `content_hash(text)` and `payload_hash(...)`, which normalise line endings and
+  `content_hash(text)` and `payload_hash(...)`, which normalise the text and
   serialise exactly as the server does, so a client's manifest hashes equal the server's.
 - **`frontmatter`** is the parsed YAML header (raw text stays in `text`). A header that
   does not parse is not an error: `frontmatter` is empty and the response carries a
@@ -2249,7 +2254,7 @@ client holds database credentials.
 
 - `doc_id` is the stable id of the document (3.4); it is the path segment and must match
   `[A-Za-z0-9._:-]+`. Ids are never derived from the content.
-- The server normalises line endings, parses the frontmatter, computes `version`,
+- The server normalises line endings, drops a leading byte order mark, parses the frontmatter, computes `version`,
   derives metadata, profile fields and aliases (7), and stores the document in one
   transaction together with the `after_store` hooks (8.3), the change-feed row and the
   audit row.
@@ -2291,7 +2296,10 @@ ids, for pruning (10.5).
 
 - **Frontmatter** is a YAML mapping between a first line `---` and the next line `---`
   (or `...`). YAML dates and timestamps become ISO 8601 strings, so the stored JSON is
-  plain. A header that is not a mapping counts as unparsable (9.2).
+  plain. A header that is not a mapping counts as unparsable (9.2), as does one with a
+  value YAML cannot build, such as the date `1995-00-00`. A single value that JSON or the
+  database cannot hold (`.nan`, `!!binary`, `!!set`, a string with a NUL character) is left
+  out, and a warning names it. Neither stops the write.
 - **Title**: `metadata.title` when it is a non-empty string, else the first level-1
   ATX heading (`# ...`) after the frontmatter, else the `doc_id`.
 - **Origin.** The body may carry `"origin": "ingest"` (default `"api"`); ingestion
@@ -2301,8 +2309,8 @@ ids, for pruning (10.5).
   collection without one uses the built-in `generic`.
 - **Field types** accept the obvious spellings and reject the rest as a profile error:
   `keyword` a string, number or boolean (stored as a string); `keyword[]` and
-  `person[]` a list of those, or a single one as a list of one; `int` an integer or a
-  string of digits; `date` a date or an ISO 8601 string, stored as `YYYY-MM-DD`; `text` a
+  `person[]` a list of those, or a single one as a list of one; `int` an integer of
+  at most 64 bits or a string of its digits; `date` a date or an ISO 8601 string, stored as `YYYY-MM-DD`; `text` a
   string. A field absent from the metadata is absent from `fields`, not an error.
 - **Aliases from the payload** are `scheme:value` strings. A scheme the profile declares
   gets that scheme's normalisation; any other is stored as given (trimmed). A value that
@@ -2669,6 +2677,10 @@ owns the text of a document, and metadata comes from the same job or through it.
   (superseded chunk, expired cursor), 413 too large, 422 validation, 429 rate limit,
   502 a model endpoint failed where no fallback exists (14.3).
 - Errors are `{"error": "<code>", "message": "...", "detail": {...}}`.
+- **What cannot be stored** is 422 `invalid`, naming the field and the line: a NUL
+  character, a lone surrogate, or a number that is infinite or not a number, anywhere in a
+  body, the path or the query. PostgreSQL holds none of them, and nothing is dropped
+  silently: the client corrects its data. The MCP tools answer the same way.
 - Lists are paged with `limit` and an opaque `cursor`; the response has `next`.
 - The same names and meanings as the MCP tools (4.4), so one description serves both.
 - The OpenAPI document is served at `/v1/openapi.json` and is the reference for payloads.

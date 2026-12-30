@@ -16,11 +16,20 @@ class ClientError(Exception):
     """A response other than success; `error`, `message` and `detail` come from the body."""
 
     def __init__(self, status: int, error: str, message: str, detail: dict[str, Any]) -> None:
-        super().__init__(f"{status} {error}: {message}")
+        super().__init__(f"{status} {error}: {message}{_reasons(detail)}")
         self.status = status
         self.error = error
         self.message = message
         self.detail = detail
+
+
+def _reasons(detail: dict[str, Any]) -> str:
+    """The first problems a 422 lists, so that a log line names the cause (11.1)."""
+    found = detail.get("problems") or detail.get("errors")
+    if not isinstance(found, list):
+        return ""
+    texts = [str(x.get("message", x)) if isinstance(x, dict) else str(x) for x in found[:3]]
+    return f" ({'; '.join(texts)})" if texts else ""
 
 
 class Client:

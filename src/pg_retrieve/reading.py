@@ -17,7 +17,7 @@ from typing import Any
 from psycopg import AsyncConnection, sql
 from psycopg.rows import dict_row
 
-from pg_retrieve import access, profiles
+from pg_retrieve import access, plain, profiles
 from pg_retrieve.access import StoredText
 from pg_retrieve.auth import store as auth_store
 from pg_retrieve.auth.model import Caller, Role, matches
@@ -100,6 +100,8 @@ async def document_page(
             after = [str(x) for x in json.loads(raw)][:2]
         except (ValueError, TypeError) as exc:
             raise ReadingError(422, "invalid", "the cursor is not valid") from exc
+        if len(after) != 2 or plain.problem(after) is not None:
+            raise ReadingError(422, "invalid", "the cursor is not valid")
     ids = [c.id for c, _ in visible.values()]
     async with conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(

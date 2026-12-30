@@ -15,7 +15,7 @@ from typing import Any, Literal
 from psycopg import AsyncConnection, sql
 from psycopg.types.json import Jsonb
 
-from pg_retrieve import normalising
+from pg_retrieve import normalising, plain
 from pg_retrieve.client.hashing import canonical_json
 from pg_retrieve.profiles import BUILTIN, FIELD_TYPES
 
@@ -91,7 +91,8 @@ def _regex_problem(where: str, pattern: str) -> str | None:
 
 
 def validate_lexicon(body: dict[str, Any], service: bool) -> list[str]:
-    """The shape of 2.3; regexes only in service lexicons."""
+    """The shape of 2.3, and tables the normaliser can work with; regexes only in service
+    lexicons."""
     known = {"version", "particles", "aliases", *_STR_LISTS, *_STR_MAPS}
     problems = [f"unknown section {k!r}" for k in body if k not in known]
     if "version" in body and not isinstance(body["version"], str):
@@ -108,6 +109,11 @@ def validate_lexicon(body: dict[str, Any], service: bool) -> list[str]:
         for k in _STR_MAPS
         if k in body and not _is_str_map(body[k])
     ]
+    greek = body.get("greek")
+    if isinstance(greek, dict):
+        problems += [
+            f"greek: {k!r} is not a single letter" for k in greek if len(k) != 1 or not k.isalpha()
+        ]
     aliases = body.get("aliases", {})
     if not isinstance(aliases, dict):
         return [*problems, "aliases: must map tokens to lists of phrases"]
@@ -116,7 +122,9 @@ def validate_lexicon(body: dict[str, Any], service: bool) -> list[str]:
             problems.append(f"aliases.{token}: must be a list of strings")
             continue
         for p in phrases:
-            if len(p) > 2 and p.startswith("/") and p.endswith("/"):
+            if not p.strip():
+                problems.append(f"aliases.{token}: a phrase is empty")
+            elif len(p) > 2 and p.startswith("/") and p.endswith("/"):
                 if not service:
                     problems.append(f"aliases.{token}: regexes only in service lexicons")
                 elif (msg := _regex_problem(f"aliases.{token}", p[1:-1])) is not None:
@@ -124,11 +132,26 @@ def validate_lexicon(body: dict[str, Any], service: bool) -> list[str]:
     return problems
 
 
+GUIDANCE_CHARS = 2000
+
+
+def _replace_problem(where: str, step: str) -> str | None:
+    """A `replace:<regex>:<replacement>` step that cannot run."""
+    pattern, _, repl = step[len("replace:") :].rpartition(":")
+    if (msg := _regex_problem(where, pattern)) is not None:
+        return msg
+    try:
+        re.compile(pattern).sub(repl, "")
+    except (re.error, IndexError) as exc:
+        return f"{where}: the replacement does not work: {exc}"
+    return None
+
+
 _STEPS = {"lower", "upper", "trim", "collapse_space"}
 
 
 def validate_profile(body: dict[str, Any], service: bool) -> list[str]:
-    """7.2 and 7.3: declared fields and alias schemes; other parts unchecked."""
+    """7.2, 7.3 and 7.5: the parts the core reads; others are unchecked."""
     problems: list[str] = []
     fields = body.get("fields", {})
     if not isinstance(fields, dict):
@@ -142,6 +165,7 @@ def validate_profile(body: dict[str, Any], service: bool) -> list[str]:
         elif set(spec) - {"type", "from"} or not isinstance(spec.get("from", ""), str):
             problems.append(f"fields.{name}: only 'type' and a 'from' path")
     problems += _listing_problems(body.get("listing"), fields)
+    problems += _search_problems(body.get("search"))
     aliases = body.get("aliases", {})
     if not isinstance(aliases, dict):
         return [*problems, "aliases: must be a mapping"]
@@ -150,6 +174,8 @@ def validate_profile(body: dict[str, Any], service: bool) -> list[str]:
         if not isinstance(spec, dict) or set(spec) - {"from", "normalise"}:
             problems.append(f"{where}: only 'from' and 'normalise'")
             continue
+        if not isinstance(spec.get("from", ""), str):
+            problems.append(f"{where}.from: must be a metadata path")
         steps = spec.get("normalise", [])
         if not _is_str_list(steps):
             problems.append(f"{where}.normalise: must be a list of steps")
@@ -160,7 +186,7 @@ def validate_profile(body: dict[str, Any], service: bool) -> list[str]:
             if step.startswith("replace:"):
                 if not service:
                     problems.append(f"{where}: replace: steps only in service profiles")
-                elif (msg := _regex_problem(where, step[8:].rpartition(":")[0])) is not None:
+                elif (msg := _replace_problem(where, step)) is not None:
                     problems.append(msg)
                 continue
             problems.append(f"{where}: unknown step {step!r}")
@@ -182,6 +208,22 @@ def _listing_problems(listing: Any, fields: dict[str, Any]) -> list[str]:
     if not isinstance(listing.get("summary", ""), str):
         problems.append("listing.summary: must be a metadata path")
     return problems
+
+
+def _search_problems(search: Any) -> list[str]:
+    """7.5: `search.expand_prompt` and `search.guidance`, both text."""
+    if search is None:
+        return []
+    if not isinstance(search, dict) or set(search) - {"expand_prompt", "guidance"}:
+        return ["search: only 'expand_prompt' and 'guidance'"]
+    problems = [f"search.{k}: must be a string" for k, v in search.items() if not _is_text(v)]
+    if not problems and len(search.get("guidance") or "") > GUIDANCE_CHARS:
+        problems.append(f"search.guidance: at most {GUIDANCE_CHARS} characters")
+    return problems
+
+
+def _is_text(v: Any) -> bool:
+    return v is None or isinstance(v, str)
 
 
 VALIDATORS = {"lexicons": validate_lexicon, "profiles": validate_profile}
@@ -254,6 +296,8 @@ async def upload(
         raise RegistryError(422, "invalid", "names are lowercase letters, digits, _ and -")
     if not isinstance(body, dict):
         raise RegistryError(422, "invalid", "the body must be a JSON object")
+    if (found := plain.problem(body)) is not None:
+        raise RegistryError(422, "invalid", f"the {kind[:-1]} was rejected", problems=[found])
     problems = VALIDATORS[kind](body, collection_id is None)
     if kind == "lexicons" and not problems:
         try:  # the normaliser factory must accept it (2.6)

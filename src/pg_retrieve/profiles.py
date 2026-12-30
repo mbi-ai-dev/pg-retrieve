@@ -13,6 +13,8 @@ from typing import Any
 
 from pg_retrieve import persons
 
+INT_MAX = 2**63 - 1
+"""The range of an `int` field: it is compared as `bigint`."""
 FIELD_TYPES = ("keyword", "keyword[]", "int", "date", "person[]", "text")
 
 BUILTIN: dict[str, dict[str, Any]] = {
@@ -98,11 +100,10 @@ def coerce(kind: str, v: Any) -> tuple[Any, bool]:
                 return None, False
             return out, True
         case "int":
-            if isinstance(v, int) and not isinstance(v, bool):
-                return v, True
-            if isinstance(v, str) and v.strip().isdigit():
-                return int(v.strip()), True
-            return None, False
+            if isinstance(v, str) and v.strip().isdecimal() and len(v) < 100:
+                v = int(v.strip())
+            ok = isinstance(v, int) and not isinstance(v, bool) and -INT_MAX <= v <= INT_MAX
+            return (v, True) if ok else (None, False)
         case "date":
             if isinstance(v, dt.datetime):
                 return v.date().isoformat(), True

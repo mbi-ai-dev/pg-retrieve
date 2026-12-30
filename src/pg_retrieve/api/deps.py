@@ -12,6 +12,7 @@ from opentelemetry import trace
 from psycopg import AsyncConnection
 from psycopg_pool import AsyncConnectionPool
 
+from pg_retrieve import plain
 from pg_retrieve.api.errors import ApiError, invalid_agent_token, unauthenticated
 from pg_retrieve.auth import store
 from pg_retrieve.auth.lookups import Lookups
@@ -71,6 +72,16 @@ def service(request: Request) -> Service:
 
 
 ServiceDep = Annotated[Service, Depends(service)]
+
+
+async def storable_parameters(request: Request) -> None:
+    """422 for a NUL character in the path or the query, which no stored value has (11.1)."""
+    given = [("path", *p) for p in request.path_params.items()]
+    given += [("query", *p) for p in request.query_params.multi_items()]
+    for where, name, value in given:
+        if (what := plain.unstorable(value)) is not None and plain.unstorable(name) is None:
+            detail = {"errors": [{"loc": [where, name], "message": what}]}
+            raise ApiError(422, "invalid", "the request is not valid", detail)
 
 
 def bearer(headers: Mapping[str, str]) -> str | None:

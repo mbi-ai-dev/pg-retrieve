@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import datetime as dt
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
 import yaml
+
+from pg_retrieve import plain
 
 _H1 = re.compile(r"^#[ \t]+(.+?)[ \t]*#*[ \t]*$", re.M)
 
@@ -19,15 +22,34 @@ class Parsed:
     warnings: list[str] = field(default_factory=list)
 
 
-def _plain(value: Any) -> Any:
-    """YAML dates and timestamps as ISO strings, so the result is plain JSON."""
+_UNREADABLE = (yaml.YAMLError, ValueError, LookupError, AttributeError, TypeError, RecursionError)
+"""PyYAML's constructors raise plain errors for values such as `1995-00-00` or `!!int ""`."""
+_LEFT_OUT = object()
+
+
+def _plain(value: Any, path: str, left_out: list[str]) -> Any:
+    """The value as plain JSON, with dates and timestamps as ISO strings. What JSON or the
+    database cannot hold is left out, and its path added to `left_out`."""
     if isinstance(value, dict):
-        return {str(k): _plain(v) for k, v in value.items()}
-    if isinstance(value, list):
-        return [_plain(v) for v in value]
+        keys = ((k if isinstance(k, str) else str(k), v) for k, v in value.items())
+        return dict(_kept(((k, f"{path}.{k}" if path else k, v) for k, v in keys), left_out))
+    if isinstance(value, list | tuple):
+        items = ((i, f"{path}[{i}]", v) for i, v in enumerate(value))
+        return [v for _, v in _kept(items, left_out)]
     if isinstance(value, dt.datetime | dt.date):
         return value.isoformat()
-    return value
+    if isinstance(value, str | int | float | None) and plain.unstorable(value) is None:
+        return value
+    left_out.append(ascii(path)[1:-1])
+    return _LEFT_OUT
+
+
+def _kept(items: Iterable[tuple[Any, str, Any]], left_out: list[str]) -> Iterable[tuple[Any, Any]]:
+    for key, path, value in items:
+        if plain.unstorable(key) is not None:
+            left_out.append(ascii(path)[1:-1])
+        elif (v := _plain(value, path, left_out)) is not _LEFT_OUT:
+            yield key, v
 
 
 def split_frontmatter(text: str) -> Parsed:
@@ -47,7 +69,9 @@ def split_frontmatter(text: str) -> Parsed:
         pos = end + 1
     try:
         data = yaml.safe_load(header)
-    except yaml.YAMLError as exc:
+        left_out: list[str] = []
+        values = _plain(data, "", left_out)
+    except _UNREADABLE as exc:
         mark = getattr(exc, "problem_mark", None)
         where = f" at line {mark.line + 2}" if mark is not None else ""
         return Parsed({}, body_start, [f"frontmatter does not parse{where}; ignored"])
@@ -55,7 +79,12 @@ def split_frontmatter(text: str) -> Parsed:
         return Parsed({}, body_start)
     if not isinstance(data, dict):
         return Parsed({}, body_start, ["frontmatter is not a mapping; ignored"])
-    return Parsed(_plain(data), body_start)
+    warnings = []
+    if left_out:
+        more = f" and {len(left_out) - 5} more" if len(left_out) > 5 else ""
+        names = ", ".join(left_out[:5])
+        warnings.append(f"frontmatter values that cannot be stored were left out: {names}{more}")
+    return Parsed(values, body_start, warnings)
 
 
 def title_of(metadata: dict[str, Any], text: str, body_start: int, doc_id: str) -> str:

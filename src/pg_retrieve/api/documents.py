@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Header, Path, Query, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
 from pg_retrieve import access, reading
 from pg_retrieve.api.deps import CallerDep, ConnDep, ServiceDep
@@ -21,16 +21,13 @@ from pg_retrieve.documents import store
 from pg_retrieve.documents.store import DocumentError, PutRequest
 from pg_retrieve.indexes import fill
 from pg_retrieve.indexes.store import IndexingError
+from pg_retrieve.plain import Body
 from pg_retrieve.search.scope import ScopeError
 
 router = APIRouter()
 
 DOC_ID = r"^[A-Za-z0-9._:-]+$"
 SHA256 = r"^[0-9a-f]{64}$"
-
-
-class Body(BaseModel):
-    model_config = ConfigDict(extra="forbid")
 
 
 class Page(Body):

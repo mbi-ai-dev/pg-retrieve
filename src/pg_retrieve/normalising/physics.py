@@ -268,6 +268,10 @@ class Physics:
             p = self.pairs[m[1]]
             return sym(f"{p}p{p}m")
 
+        def particle(m: re.Match[str]) -> str:
+            charge = self.charges.get(m[2])  # a sign the lexicon does not name is no charge
+            return m[0] if charge is None else sym((m[1] + charge + m[3]).lower())
+
         def greek(m: re.Match[str]) -> str:
             g, tail = m[1], m[2]
             t = "".join(self.greek[c] for c in g) + tail.lower()
@@ -279,7 +283,7 @@ class Physics:
         s = self.re_sqrt.sub(
             lambda m: sym("sqrtsprime" if m[1] and m[1].endswith("′") else "sqrts"), s
         )
-        s = self.re_particle.sub(lambda m: sym((m[1] + self.charges[m[2]] + m[3]).lower()), s)
+        s = self.re_particle.sub(particle, s)
         s = self.re_trig_greek.sub(
             lambda m: sym((m[1] + m[2] + self.greek[m[3]] + m[4]).lower()), s
         )

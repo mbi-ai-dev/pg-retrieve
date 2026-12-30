@@ -8,19 +8,18 @@ from __future__ import annotations
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Query
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
 from pg_retrieve import reading
 from pg_retrieve.api.deps import CallerDep, ConnDep, ServiceDep
 from pg_retrieve.api.errors import service_error
+from pg_retrieve.plain import Body
 from pg_retrieve.search.scope import ScopeError
 
 router = APIRouter()
 
 
-class ListRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class ListRequest(Body):
     collections: list[str] | None = None
     filters: dict[str, Any] | None = None
     sort: str = "doc_id"

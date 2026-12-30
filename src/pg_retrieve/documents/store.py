@@ -10,7 +10,7 @@ from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from pg_retrieve import profiles
+from pg_retrieve import plain, profiles
 from pg_retrieve.access import StoredText
 from pg_retrieve.auth import store as auth_store
 from pg_retrieve.client.hashing import content_hash, normalise_text, payload_hash
@@ -259,9 +259,12 @@ def encode_cursor(doc_id: str) -> str:
 
 def decode_cursor(cursor: str) -> str:
     try:
-        return base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)).decode()
-    except (ValueError, UnicodeDecodeError) as exc:
+        doc_id = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)).decode()
+    except ValueError as exc:
         raise DocumentError(422, "invalid", "the cursor is not valid") from exc
+    if plain.unstorable(doc_id) is not None:
+        raise DocumentError(422, "invalid", "the cursor is not valid")
+    return doc_id
 
 
 async def listing(
