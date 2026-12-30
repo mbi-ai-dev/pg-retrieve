@@ -214,6 +214,29 @@ def test_lookups_are_cached_and_make_admins() -> None:
     assert lk.status() == {"ldap:egroup": {"status": "ok", "last_failure": None}}
 
 
+def test_requests_at_once_share_a_lookup() -> None:
+    class Slow(FakeSource):
+        async def lookup(self, username: str) -> set[str]:
+            await asyncio.sleep(0.05)
+            return await super().lookup(username)
+
+    src = Slow()
+    lk = Lookups(AuthConfig(group_cache_ttl=0), None, {"cern": [src]})
+
+    async def go() -> None:
+        first = asyncio.create_task(lk.extend(caller()))
+        others = [asyncio.create_task(lk.extend(caller())) for _ in range(3)]
+        await asyncio.sleep(0.01)
+        first.cancel()  # a client that went away does not take the others with it
+        for who in await asyncio.gather(*others):
+            assert "egroup:alice-team" in who.groups
+        assert src.calls == 1
+        await lk.extend(caller())
+        assert src.calls == 2
+
+    run(go())
+
+
 def test_failure_without_stored_groups_fails_closed() -> None:
     src = FakeSource()
     src.fail = True

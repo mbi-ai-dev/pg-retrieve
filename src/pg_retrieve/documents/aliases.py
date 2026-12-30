@@ -14,6 +14,8 @@ from typing import Any
 
 from psycopg import AsyncConnection
 
+from pg_retrieve.documents import feed
+
 Alias = tuple[str, str]
 
 LOCK_CLASS = 0x616C6961  # "alia"; advisory locks (class, bucket)
@@ -119,7 +121,8 @@ async def release(
 async def hand_over(
     conn: AsyncConnection[Any], collection_id: int, released: Iterable[Alias]
 ) -> None:
-    """Give each alias to the first document, by `doc_id`, that was stored without it."""
+    """Give each alias to the first document, by `doc_id`, that was stored without it.
+    The caller has called `feed.announce`."""
     for scheme, value in sorted(released):
         cur = await conn.execute(
             "SELECT d.id, d.doc_id, d.version FROM skipped_aliases s"
@@ -136,11 +139,8 @@ async def hand_over(
             (row[0], scheme, value),
         )
         await _insert(conn, "document_aliases", collection_id, row[0], [(scheme, value)])
-        await conn.execute(  # its aliases are part of what a follower of the feed keeps
-            "INSERT INTO document_changes (collection_id, doc_id, version, op)"
-            " VALUES (%s, %s, %s, 'put')",
-            (collection_id, row[1], row[2]),
-        )
+        # its aliases are part of what a follower of the feed keeps
+        await feed.add(conn, collection_id, row[1], row[2], "put")
 
 
 async def reassign(

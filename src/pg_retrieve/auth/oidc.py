@@ -131,6 +131,26 @@ class Verifier:
             raise ValueError(f"{url}: expected a JSON object")
         return data
 
+    async def _issuer(self, iss: Any) -> Issuer:
+        """The issuer a token names; one not read yet may turn out to be it (1.12)."""
+        if (found := self._match(iss)) is None:
+            unread = [i for i in self.issuers.values() if not i.loaded]
+            await asyncio.gather(*(self._load(i) for i in unread))
+            found = self._match(iss)
+        if found is None:
+            raise InvalidTokenError("unknown issuer")
+        return found
+
+    def _match(self, iss: Any) -> Issuer | None:
+        for i in self.issuers.values():
+            if i.issuer_url == iss:
+                return i
+        if isinstance(iss, str):
+            for i in self.issuers.values():
+                if not i.loaded and i.issuer_url.rstrip("/") == iss.rstrip("/"):
+                    return i
+        return None
+
     async def _key(self, issuer: Issuer, kid: str | None) -> jwt.PyJWK:
         if not issuer.loaded or (kid not in issuer.keys and issuer.can_fetch()):
             await self._load(issuer)
@@ -163,9 +183,7 @@ class Verifier:
         except jwt.PyJWTError as exc:
             raise InvalidTokenError(f"malformed: {type(exc).__name__}") from exc
         iss = unverified.get("iss")
-        issuer = next((i for i in self.issuers.values() if i.issuer_url == iss), None)
-        if issuer is None:
-            raise InvalidTokenError("unknown issuer")
+        issuer = await self._issuer(iss)
         key = await self._key(issuer, header.get("kid"))
         cfg = issuer.config
         allowed = [a for a in cfg.algorithms if a in _KEY_ALGORITHMS.get(key.key_type or "", set())]

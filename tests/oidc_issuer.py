@@ -22,6 +22,7 @@ class TestIssuer:
         self.keys: dict[str, rsa.RSAPrivateKey] = {}
         self.add_key("k1")
         self.down = False
+        self.issuer = ISSUER  # `iss`, which need not match the discovery URL
         self.requests: list[str] = []
         self.transport = httpx.MockTransport(self._handle)
 
@@ -37,7 +38,7 @@ class TestIssuer:
             return httpx.Response(
                 200,
                 json={
-                    "issuer": ISSUER,
+                    "issuer": self.issuer,
                     "jwks_uri": JWKS,
                     "authorization_endpoint": f"{ISSUER}/auth",
                     "token_endpoint": f"{ISSUER}/token",
@@ -55,7 +56,7 @@ class TestIssuer:
     def token(self, kid: str = "k1", alg: str = "RS256", **claims: Any) -> str:
         now = int(time.time())
         body: dict[str, Any] = {
-            "iss": ISSUER,
+            "iss": self.issuer,
             "sub": "alice-sub",
             "aud": "pg-retrieve",
             "iat": now,
