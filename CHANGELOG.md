@@ -1,3 +1,11 @@
+## v0.5.1 (2026-12-31)
+
+### Fix
+
+- keep the change feed, sign-in and deletions right under concurrency
+- answer malformed input with 422 or a warning instead of 500
+- keep searches working during rebuilds and replaced chunks
+
 ## v0.5.0 (2026-12-26)
 
 ### Feat
