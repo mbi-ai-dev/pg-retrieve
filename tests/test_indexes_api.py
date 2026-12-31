@@ -281,6 +281,36 @@ def vector_tables(db: psycopg.Connection) -> int:
     return int(row[0])
 
 
+def test_info_reports_what_each_readable_collection_uses(
+    client: TestClient, writer: str, root: str, fake: FakeEmbedder
+) -> None:
+    make_collection(client, root, "other/secret")
+    r = client.post("/lexicons/vocab", json={"units": ["GeV"]}, headers=h(root))
+    assert r.status_code in (200, 201), r.text
+    rebuild(client, root, COLL, embedding="fake", normaliser="physics", lexicon="vocab@latest")
+
+    info = client.get("/info", headers=h(writer)).json()
+    assert info["models"]["embedding"] is None  # the default for new collections
+    assert set(info["collections"]) == {COLL}  # the other one is not mentioned
+    assert "secret" not in str(info)
+    got = info["collections"][COLL]
+    settings = client.get(f"{BASE}/index", headers=h(writer)).json()
+    assert got["index"] == {k: settings[k] for k in got["index"]}
+    assert got["index"]["embedding"]["fingerprint"] == fake.fingerprint
+    assert got["index"]["embedding"]["entry"]["repository"] == "test/fake"
+    assert got["index"]["chunker_options"]["max_chars"] > 0
+    assert got["index"]["lexicon"] == "vocab@1"
+    listed = client.get("/collections", headers=h(writer)).json()["collections"]
+    assert got["profile"] == listed[0]["profile"]
+
+    assert set(client.get("/info", headers=h(root)).json()["collections"]) == {COLL, "other/secret"}
+    narrow = client.post(
+        "/me/tokens", json={"label": "none", "collection_pattern": "x/*"}, headers=h(writer)
+    )
+    assert narrow.status_code == 201, narrow.text
+    assert client.get("/info", headers=h(narrow.json()["token"])).json()["collections"] == {}
+
+
 # the queue ----------------------------------------------------------------------------------
 
 

@@ -7,6 +7,7 @@ later configuration changes never alter it.
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
@@ -166,6 +167,14 @@ async def get(conn: AsyncConnection[Any], collection_id: int, lock: Lock | None 
     if row is None:  # created with the collection: only while that is being deleted
         raise IndexingError(404, "not_found", "the collection has no index")
     return _index(row)
+
+
+async def of_collections(
+    conn: AsyncConnection[Any], collection_ids: Sequence[int]
+) -> dict[int, Index]:
+    """The indexes of several collections, by collection id."""
+    cur = await conn.execute(_SELECT + " WHERE i.collection_id = ANY(%s)", (list(collection_ids),))
+    return {index.collection_id: index for index in map(_index, await cur.fetchall())}
 
 
 async def by_id(

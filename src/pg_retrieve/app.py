@@ -33,17 +33,19 @@ from pg_retrieve.api import documents, errors, indexes
 from pg_retrieve.api import reading as reading_api
 from pg_retrieve.api import registry as registry_api
 from pg_retrieve.api import search as search_api
-from pg_retrieve.api.deps import CallerDep, Service, ServiceDep, storable_parameters
+from pg_retrieve.api.deps import CallerDep, ConnDep, Service, ServiceDep, storable_parameters
 from pg_retrieve.api.routes import router
 from pg_retrieve.auth import lookups
+from pg_retrieve.auth.model import Caller
 from pg_retrieve.auth.oidc import Verifier
-from pg_retrieve.auth.store import StaticSource
+from pg_retrieve.auth.store import StaticSource, visible_collections
 from pg_retrieve.chat import Chat
 from pg_retrieve.config import Config
 from pg_retrieve.db import migrations
 from pg_retrieve.embedding import Embedder
 from pg_retrieve.embedding.openai import Endpoint
 from pg_retrieve.indexes import queue, stats
+from pg_retrieve.indexes import store as index_store
 from pg_retrieve.search.expansion import Expander
 from pg_retrieve.search.legs import QueryVectors
 from pg_retrieve.search.rerank import Reranker
@@ -192,8 +194,12 @@ def create_app(
         return JSONResponse(body, 200 if ok else 503)  # models never make it unready (14.7)
 
     @api.get("/info")
-    async def info(svc: ServiceDep, _: CallerDep) -> dict[str, Any]:
-        return {**_info(svc.config), "embedders": _embedder_status(svc)}
+    async def info(svc: ServiceDep, who: CallerDep, conn: ConnDep) -> dict[str, Any]:
+        return {
+            **_info(svc.config),
+            "embedders": _embedder_status(svc),
+            "collections": await _collections(conn, who),
+        }
 
     app.router.routes.append(Route(config.mcp.path, endpoint=mcp_endpoint))
     app.include_router(api)
@@ -308,6 +314,15 @@ def _info(config: Config) -> dict[str, Any]:
         "lexical_backend": config.index.defaults.lexical_backend,
         "telemetry": {"capture_content": config.telemetry.capture_content},
         "config": sections,
+    }
+
+
+async def _collections(conn: psycopg.AsyncConnection[Any], who: Caller) -> dict[str, Any]:
+    """What the caller's collections really use, whatever the configuration says now (11.6)."""
+    visible = [coll for coll, _ in (await visible_collections(conn, who)).values()]
+    found = await index_store.of_collections(conn, [c.id for c in visible])
+    return {
+        c.name: {"profile": c.profile, "index": found[c.id].out()} for c in visible if c.id in found
     }
 
 
