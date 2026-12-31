@@ -189,7 +189,15 @@ same day on the DELPHI service, whole searches over seven collections:
 | 60 made-up documents being indexed, a search every 4 s | 20 | 0.5 to 0.7 s | 1.1 s |
 | the same, a search every 1.5 s | 22 | 0.6 s | 1.3 s |
 
-No search failed or fell back to keywords only.
+No search failed or fell back to keywords only. Repeated the same day with the default 4
+queue workers: medians 0.5 to 0.7 s, longest 1.5 s in 42 searches, against 0.6 and 1.4 s in
+16 without indexing.
+
+The price is indexing speed: in about 100 s with these searches running, 0.7.0 embedded 39
+chunks. A run on 0.6.0 with one queue worker embedded all 117 in about that time, and its 44
+searches during the load were as fast (longest 1.4 s). So at this small load one worker
+alone was enough; the case 0.7.0 is for, a large load with several workers, has not been
+measured.
 
 **Batch API (planned, reported 2026-11-30, not verified).** CERN intends to enable the
 gateway's batch interface, the LiteLLM proxy's OpenAI-compatible
