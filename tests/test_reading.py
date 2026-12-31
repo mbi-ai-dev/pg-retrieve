@@ -9,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 from helpers import HOST, Cli, h, token_for
 
+from pg_retrieve import reading
 from pg_retrieve.documents import outline
 from pg_retrieve.documents.parse import split_frontmatter
 from pg_retrieve.documents.positions import Positions
@@ -302,6 +303,24 @@ def tool(client: TestClient, token: str, name: str, **arguments: Any) -> dict[st
     return result
 
 
+def test_section_sent_as_a_number() -> None:
+    text = "".join(f"# {n} T{n}\n\nText.\n\n" for n in ("1", "4.1", "4.2", "4.2.1", "4.10", "5.30"))
+    tree = outline.build(text, 0)
+
+    def find(number: float) -> str:
+        want = reading.selector({"section": number}).section
+        assert want is not None
+        return str(reading._find_section(tree, want)["number"])
+
+    assert [find(1), find(1.0), find(4.2), find(5.3)] == ["1", "1", "4.2", "5.30"]
+    with pytest.raises(reading.ReadingError, match=r"4\.1 or 4\.10"):  # JSON cannot tell them apart
+        find(4.1)
+    with pytest.raises(reading.ReadingError, match="no section 7"):
+        find(7)
+    with pytest.raises(reading.ReadingError):
+        reading.selector({"section": True})
+
+
 @pytest.mark.db
 def test_mcp_reading_tools(client: TestClient, corpus: str) -> None:
     body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
@@ -317,6 +336,11 @@ def test_mcp_reading_tools(client: TestClient, corpus: str) -> None:
     assert text == f"{line_of('# 2 Results')}\t# 2 Results\n{line_of('# 2 Results') + 1}\t\n" \
         f"{line_of('The result')}\tThe result is 1.5 ps."  # fmt: skip
     assert res["structuredContent"]["text"] == text
+    assert tool(client, corpus, "get_document", doc_id="b-life", section=2) == res
+    for bad in (True, 9):
+        assert tool(client, corpus, "get_document", doc_id="b-life", section=bad)["isError"] is True
+    sub = tool(client, corpus, "get_document", doc_id="b-life", section=1.1)
+    assert "## 1.1 Motivation" in sub["structuredContent"]["text"]
 
     http = get(client, corpus, f"/collections/{COLL}/documents/b-life/outline").json()
     mcp = tool(client, corpus, "outline", doc_id="b-life")["structuredContent"]

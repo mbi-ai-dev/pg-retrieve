@@ -131,7 +131,7 @@ async def document_page(
 @dataclass(frozen=True)
 class Selector:
     lines: tuple[int, int | None, int | None] | None = None  # from, count, to
-    section: str | list[str] | None = None
+    section: str | list[str] | float | None = None  # a float is a number sent as one (4.9)
     pages: tuple[int, int] | None = None
 
     @property
@@ -184,11 +184,13 @@ def _lines(v: Any) -> tuple[int, int | None, int | None]:
     return start, count, to
 
 
-def _section(v: Any) -> str | list[str]:
+def _section(v: Any) -> str | list[str] | float:
     if isinstance(v, str) and v.strip():
         return v.strip()
     if isinstance(v, list) and v and all(isinstance(x, str) and x.strip() for x in v):
         return [x.strip() for x in v]
+    if isinstance(v, int | float) and not isinstance(v, bool):
+        return v
     raise ReadingError(422, "invalid", "section is a number or a list of heading titles")
 
 
@@ -202,9 +204,20 @@ def _pages(v: Any) -> tuple[int, int]:
     return start, end
 
 
-def _find_section(tree: list[dict[str, Any]], want: str | list[str]) -> dict[str, Any]:
+def _find_section(tree: list[dict[str, Any]], want: str | list[str] | float) -> dict[str, Any]:
     nodes = outline_mod.walk(tree)
-    if isinstance(want, str):
+    if isinstance(want, int | float):
+        hit = [n for n in nodes if n["number"] and _value(n["number"]) == want]
+        numbers = list(dict.fromkeys(n["number"].rstrip(".") for n in hit))
+        if len(numbers) > 1:
+            raise ReadingError(
+                422,
+                "invalid",
+                f"section {want} can be {' or '.join(numbers)}: give it as text, in quotes",
+            )
+        if hit:
+            return hit[0]
+    elif isinstance(want, str):
         number = want.rstrip(".")
         hit = [n for n in nodes if n["number"] and n["number"].rstrip(".") == number]
         if not hit:
@@ -226,6 +239,14 @@ def _find_section(tree: list[dict[str, Any]], want: str | list[str]) -> dict[str
     numbers = [n["number"] for n in nodes if n["number"]]
     available = numbers or [n["title"] for n in tree if n["title"]]
     raise ReadingError(404, "no_section", f"no section {want}", available=available)
+
+
+def _value(number: str) -> float | None:
+    """What a section number is as a JSON number: 4.1 for both `4.1` and `4.10`."""
+    try:
+        return float(number.rstrip("."))
+    except ValueError:  # 4.2.1, A.3
+        return None
 
 
 def _same(node: Mapping[str, Any], want: str) -> bool:
