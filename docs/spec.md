@@ -3837,8 +3837,8 @@ too fast on a busy one; and chunks of several documents in one call, which raise
 throughput little here and makes each call longer.
 
 The second try was accepted for a shared endpoint: in the idle measurement it would have
-added 2 calls to 50. The defaults come from one short measurement on one endpoint; to be
-checked on a deployment.
+added 2 calls to 50. The defaults held in a first check on a deployment (0.7.0,
+`docs/cern-infrastructure.md`).
 
 **Self-hosted models (decided 2026-12-05).** There is one model backend, `openai`. A
 model we run ourselves is served by vLLM with its OpenAI-compatible server and is

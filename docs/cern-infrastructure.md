@@ -180,6 +180,17 @@ text: queries of 6 words, chunks of 350 words. Other load on the gateway is unkn
 
 No call failed. The rate of about 2 chunks/s is what we got, not a documented limit.
 
+With searches going before indexing (spec 14.3, 0.7.0, one queue worker configured), the
+same day on the DELPHI service, whole searches over seven collections:
+
+| | Searches | Median | Longest |
+|---|---|---|---|
+| no indexing | 13 | 1.0 s | 1.3 s |
+| 60 made-up documents being indexed, a search every 4 s | 20 | 0.5 to 0.7 s | 1.1 s |
+| the same, a search every 1.5 s | 22 | 0.6 s | 1.3 s |
+
+No search failed or fell back to keywords only.
+
 **Batch API (planned, reported 2026-11-30, not verified).** CERN intends to enable the
 gateway's batch interface, the LiteLLM proxy's OpenAI-compatible
 [batches](https://docs.litellm.ai/docs/batches) (`/v1/files`, `/v1/batches`,
