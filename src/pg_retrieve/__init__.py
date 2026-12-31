@@ -1,3 +1,3 @@
 """Hybrid search over Markdown documents on PostgreSQL with pgvector."""
 
-__version__ = "0.5.2"
+__version__ = "0.6.0"

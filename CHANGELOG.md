@@ -1,3 +1,13 @@
+## v0.6.0 (2026-12-31)
+
+### Feat
+
+- report the settings of the readable collections in /info
+
+### Fix
+
+- limit what aliases in YAML frontmatter may repeat
+
 ## v0.5.2 (2026-12-31)
 
 ### Fix
