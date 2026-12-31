@@ -1,3 +1,9 @@
+## v0.7.0 (2026-12-31)
+
+### Feat
+
+- let searches go before indexing at the model endpoint
+
 ## v0.6.0 (2026-12-31)
 
 ### Feat
