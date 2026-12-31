@@ -1,3 +1,9 @@
+## v0.5.2 (2026-12-31)
+
+### Fix
+
+- let embed-check compare on an index with an older chunker
+
 ## v0.5.1 (2026-12-31)
 
 ### Fix
