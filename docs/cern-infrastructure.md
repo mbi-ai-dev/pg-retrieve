@@ -193,11 +193,18 @@ No search failed or fell back to keywords only. Repeated the same day with the d
 queue workers: medians 0.5 to 0.7 s, longest 1.5 s in 42 searches, against 0.6 and 1.4 s in
 16 without indexing.
 
-The price is indexing speed: in about 100 s with these searches running, 0.7.0 embedded 39
-chunks. A run on 0.6.0 with one queue worker embedded all 117 in about that time, and its 44
-searches during the load were as fast (longest 1.4 s). So at this small load one worker
-alone was enough; the case 0.7.0 is for, a large load with several workers, has not been
-measured.
+The price is indexing speed. After about 100 s with these searches running, of the 60
+documents (57 of one chunk, 3 of 20) were finished:
+
+| Version and settings | Finished | Longest search during the load |
+|---|---|---|
+| 0.6.0, one queue worker | 60 | 1.4 s |
+| 0.7.0, four workers, `background.quiet_ms` 1000 (default) | 39 | 1.5 s |
+| 0.7.0, four workers, `background.quiet_ms` 200 | 59 | 1.5 s |
+
+One run each, and chunks of unfinished documents are not counted. At this small load one
+worker alone was enough too; the case 0.7.0 is for, a large load with several workers, has
+not been measured.
 
 **Batch API (planned, reported 2026-11-30, not verified).** CERN intends to enable the
 gateway's batch interface, the LiteLLM proxy's OpenAI-compatible
