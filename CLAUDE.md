@@ -315,8 +315,8 @@ The core comes first: v1 needs it implemented before anything else can be tested
 Verified facts go to `docs/cern-infrastructure.md`; decisions go to `docs/spec.md`
 (pg-retrieve-wiki decisions go to the pg-retrieve-wiki repository).
 
-- **Searches before indexing.** Built (spec 14.3). Left: check the defaults on the DELPHI
-  service with a load running, then remove its workaround `ingest.embed_concurrency: 1`.
+- **Searches before indexing.** Built and measured on the DELPHI service (spec 14.3). Left:
+  repeat the check there once its workaround `ingest.embed_concurrency: 1` is removed.
 - **One index per collection.** Built for v0.4.0 (spec section 3, migration `0002`). Left:
   the backup recipe in the manual, and before a database is upgraded, deleting its extra
   indexes with the old version.
