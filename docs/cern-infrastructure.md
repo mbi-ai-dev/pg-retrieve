@@ -273,6 +273,34 @@ PaaS with the gateway's `embeddinggemma-300m` as the index's model. Collection
   service-administrator powers (`docs/spec.md` 1.3), so its principal needs a grant on
   the collection, here `write` on `test/*`.
 
+### Rebuild from a SLURM cluster outside CERN (2026-12-31)
+
+`deploy/slurm-worker` on the CLIP cluster in Vienna, one GPU, vLLM v0.35.0 and
+pg-retrieve 0.5.1, against the AMALDI trial (0.5.1, database on DBOD with 1 GB of
+`shared_buffers`): the DELPHI collections still on chunker version 2, rebuilt with
+version 3.
+
+- **Vectors:** `embed-check` against the gateway passed with cosine 1.000000 for documents
+  and queries.
+- **Result:** 3,271 documents in five collections, 82,746 chunks, none failed.
+- **Time:** the four large collections (3,239 documents) took 47 minutes in one job,
+  about 29 chunks per second; the T4 worker needed about 3 hours for the first load.
+- **Shortened inputs:** 543 of these chunks (0.7%) were over the model's 2,048 tokens and
+  were embedded from a shortened text. In a sample they were number-heavy tables of about
+  3,000 characters (estimated, not counted with the model's tokenizer).
+- **`index:rebuild`** took 15 to 30 s per large collection, well below the route's timeout
+  of 120 s.
+- **Uploads:** 3,281 requests, median 0.7 s, 99% under 8.5 s. Requests around 10 s came
+  with the theses, whose batches are the largest (up to 256 chunks). Two requests took 21
+  and 27 s although others passed in 1 to 3 s meanwhile; one of them belonged to a
+  collection whose largest document has 43 chunks. The likely cause is PostgreSQL merging
+  the pending list of the GIN index on `chunks` (`fastupdate`, 4 MB) into the index; this is
+  not confirmed, since the instance logs no slow statements. No request failed. Before the
+  next large load, `log_min_duration_statement` on the instance would show it.
+- **Network:** a job outside CERN reaches the route only after its cluster's outgoing
+  address is added to the route's allowed addresses, next to the CERN ranges. It was added
+  to `/api` only, and removed after the run together with the job's token.
+
 ## OpenShift PaaS: application URLs (docs read 2026-12-20)
 
 From the PaaS docs page "Application URLs" on https://paas.docs.cern.ch/, which needs a
@@ -295,9 +323,10 @@ CERN SSO login.
 - **Staging cluster** (https://paas-stg.cern.ch): domains `apptest.cern.ch` and
   `webtest.cern.ch`, never visible outside CERN, no Let's Encrypt.
 
-The pg-retrieve deployments follow `<service>-<project>`: `search-delphi-amaldi` and
-`search-mbi-chat` under `app.cern.ch` (since 2026-12-20), leaving the bare project names
-for the chat. A route's DNS entry appeared about a minute after `oc apply`.
+The pg-retrieve deployments first followed `<service>-<project>`. Since 2026-12-26 the
+AMALDI trial has one name for all its services, `delphi-amaldi.app.cern.ch`, with a route
+per path (`/api`, `/mcp`); its old name `search-delphi-amaldi` was removed on 2026-12-31.
+`search-mbi-chat` still follows the convention. A route's DNS entry appeared about a minute after `oc apply`.
 
 ### Network visibility (docs read 2026-12-20)
 
