@@ -315,6 +315,15 @@ The core comes first: v1 needs it implemented before anything else can be tested
 Verified facts go to `docs/cern-infrastructure.md`; decisions go to `docs/spec.md`
 (pg-retrieve-wiki decisions go to the pg-retrieve-wiki repository).
 
+- **Small collections crowd the results** (seen 2026-12-31). Fusion takes one list per
+  query, leg and collection, on ranks alone (spec 13.6), so the best chunk of a collection
+  of 6 documents counts as much as the best of 1,556. In 11 DELPHI searches over all
+  collections (limit 10), the 38 documents of `delphi/reviews` and `delphi/other` took 39
+  of 110 places, the 1,556 notes 9. The agent searches this way. Proposal: collections with
+  the same embedding fingerprint share one vector list, ordered by similarity, and those
+  with the same normaliser and lexicon one lexical list, ordered by score; only the rest
+  fuses on ranks. `ts_rank_cd` uses no collection statistics, but `bm25` does, so its scores
+  need common statistics first. Decide in the spec (13.6), compare in the eval repo.
 - **Throttle embedding for the index** (wished for 2026-12-31). Filling an index must not
   block the service, even if it then takes longer: search queries come first. Seen on the
   DELPHI service while 3,277 one-chunk documents were indexed: about 70 calls a minute at
