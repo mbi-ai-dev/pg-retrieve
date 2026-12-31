@@ -162,6 +162,24 @@ compatibility check (`pg-retrieve embed-check`, spec 14.3) sends byte-identical 
 to the gateway and to a self-hosted vLLM, so a server-side prefix makes it fail; run it
 once a vLLM serves the same model.
 
+**Embedding latency (measured 2026-12-31, from lxplus).** `embeddinggemma-300m`, made-up
+text: queries of 6 words, chunks of 350 words. Other load on the gateway is unknown.
+
+- Queries alone, one every 1.1 s, 50 in all: median 0.12 s, 90% under 0.25 s, but two
+  took 3.3 and 4.4 s. The same query sent again after 1 s was answered in 0.13 and 0.27 s,
+  and `GET /models` in under 0.05 s meanwhile, so single calls hang, not the gateway.
+- Queries while chunks are embedded, phases of about 10 s with only 1 to 4 queries each, so
+  an indication only:
+
+| Indexing calls | Queries: median, longest | One indexing call | Chunks/s |
+|---|---|---|---|
+| 1 at a time, 1 chunk | 0.2 s, 8.8 s | 1.2 s | 0.4 |
+| 4 at a time, 1 chunk | 5.6 s, 11.2 s | 1.7 s | 1.5 |
+| 1 at a time, 8 chunks | 9.3 s, 9.3 s | 9.8 s | 0.8 |
+| 4 at a time, 8 chunks | 1.0 s, 8.1 s | 10.8 s | 1.9 |
+
+No call failed. The rate of about 2 chunks/s is what we got, not a documented limit.
+
 **Batch API (planned, reported 2026-11-30, not verified).** CERN intends to enable the
 gateway's batch interface, the LiteLLM proxy's OpenAI-compatible
 [batches](https://docs.litellm.ai/docs/batches) (`/v1/files`, `/v1/batches`,

@@ -2395,6 +2395,7 @@ it is `lexical`, to wait for a worker's vectors.
   the wrong dimension, fails at once. A failure counts only for the document version and
   index settings the work began with: when either has changed since, it is dropped.
 - The queue holds no other work and runs no schedule of its own.
+- Its model calls are to give way to searches (proposed, 14.3 "Searches before indexing").
 - Replacing a document replaces all of its chunks, because chunk ids and
   boundaries follow from the text. After the switch the old chunks and vectors are
   deleted; only `chunk_history` rows remain. A single document can therefore be replaced
@@ -3612,7 +3613,8 @@ Optional, with the backend from configuration (CLAUDE.md "No dedicated reranker"
 
 - **Time.** The whole request is bounded by `search.timeout_ms` (default 15,000). Model
   stages have their own timeouts and fall back as above, so a slow endpoint degrades
-  the result instead of failing it. The database legs have a statement timeout of
+  the result instead of failing it. (Not yet true for the embedding of the query, which
+  has no timeout of its own; proposed in 14.3, "Searches before indexing".) The database legs have a statement timeout of
   `search.db_timeout_ms` (default 5,000); a leg that times out fails the request with
   503, since a result without it would be misleading. A vector leg that finds its table
   locked by a rebuild does not time out but reports no hits (3.5).
@@ -3764,6 +3766,76 @@ models:
 - **Endpoint check.** At start-up `GET {base_url}/models` must list every configured model of
   that endpoint; a missing model is reported the same way. An unreachable endpoint is a
   warning, not a failure: the service starts with the affected stages degraded.
+
+**Searches before indexing (proposed 2026-12-31, not built).** Filling an index must not
+slow searches down, even if it then takes longer.
+
+The cause is most likely a queue at the endpoint, not in the service. `max_concurrency`
+(default 8) is not reached: a queue worker has one call in flight, so the default of 4
+workers leaves half of it free. A priority on that limit alone would change nothing. The
+reference endpoint embeds about 2 chunks/s for us, and a query waits there behind the
+chunks sent before it (`docs/cern-infrastructure.md`, "Embedding latency"). Even without
+indexing, a few calls take several seconds. The rules therefore keep little indexing work
+at the endpoint, and bound what a search waits for.
+
+*Indexing gives way.* Every call through the endpoint client has a class: `query` (query
+embedding, expansion, rerank) or `background` (the queue of 10.3). All other calls, such
+as the start-up and compatibility checks, count as `query`.
+
+- At most `background.max_concurrency` (default 1) background calls are in flight per
+  endpoint. Queue workers still chunk and build lexical data in parallel.
+- A background call starts only when no query call is in flight or waiting, and none has
+  ended within `background.quiet_ms` (default 1,000), since searches often come in groups.
+- So that steady searching cannot stop indexing, a background call that has waited
+  `background.max_wait_ms` (default 10,000) starts anyway.
+- A call in flight cannot be taken back, so its size is what a query may wait for. The
+  queue adapts its batch: it starts with 1 text, doubles up to the model's `batch_size`
+  while a call takes less than half of `background.target_ms` (default 1,000), and halves
+  when a call takes longer than that or fails for a reason that is retried.
+- Waiting happens before the call, without a database connection. It counts against the
+  lease: the worker renews `lease_until` with each batch, which it does not do today.
+
+*A search waits a bounded time.* Today the embedding of a query has no timeout of its
+own: the endpoint's 30 s is longer than `search.timeout_ms`, so a slow endpoint fails the
+search with 503 instead of leaving it lexical, against 13.10.
+
+- `search.embed.timeout_ms` (default 5,000): after it the vector leg is `unavailable`, as
+  for a failed embedding, and the lexical leg answers. A request with only vector queries
+  gets 503 `model_unavailable`.
+- `search.embed.second_try_ms` (default 1,000, null: off): a query embedding without an
+  answer by then is sent once more, and the first answer counts. The other call is
+  cancelled. A second try is sent only while the endpoint's limit has room.
+
+```yaml
+models:
+  endpoints:
+    gateway:
+      background: {max_concurrency: 1, quiet_ms: 1000, max_wait_ms: 10000, target_ms: 1000}
+search:
+  embed: {timeout_ms: 5000, second_try_ms: 1000}
+```
+
+Consequences and limits:
+
+- Bulk loads through the server become slower while people search, and a little slower
+  otherwise; on the reference endpoint, where one chunk took over 1 s, the batch would
+  mostly stay at 1. Large loads belong to a worker (10.4), which does not use this endpoint. An
+  endpoint with a GPU of its own can raise `background.max_concurrency`.
+- The rules hold per process. Replicas do not see each other's searches; with several,
+  each keeps its own background limit.
+- Calls of other users of the endpoint are outside our control; only the timeout and the
+  second try help against them.
+- `background` does not change results and stays out of the config hash (14.6);
+  `search.embed` enters it, like the other search timeouts.
+- The metrics of model calls (15) get the class as an attribute, so the effect can be seen.
+
+Not proposed: a fixed number of calls per time, which is too slow on a fast endpoint and
+too fast on a busy one; and chunks of several documents in one call, which raises the
+throughput little here and makes each call longer.
+
+To decide: whether the second try is acceptable on a shared endpoint (in the idle
+measurement it would have added 2 calls to 50); and the defaults, which come from one
+short measurement on one endpoint.
 
 **Self-hosted models (decided 2026-12-05).** There is one model backend, `openai`. A
 model we run ourselves is served by vLLM with its OpenAI-compatible server and is

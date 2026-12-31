@@ -315,16 +315,12 @@ The core comes first: v1 needs it implemented before anything else can be tested
 Verified facts go to `docs/cern-infrastructure.md`; decisions go to `docs/spec.md`
 (pg-retrieve-wiki decisions go to the pg-retrieve-wiki repository).
 
-- **Throttle embedding for the index** (wished for 2026-12-31). Filling an index must not
-  block the service, even if it then takes longer: search queries come first. Seen on the
-  DELPHI service while 3,277 one-chunk documents were indexed: about 70 calls a minute at
-  the gateway, pauses of 5 to 13 s without any answer, searches of 11 to 13 s and one 503
-  `search_timeout`, against under 1 s otherwise. The queue workers (spec 10.3,
-  `ingest.embed_concurrency`) and the searches share one endpoint and its `max_concurrency`
-  (14), without priority. To decide: a limit of calls per time for the queue; workers that
-  pause while a query waits or the endpoint answers slowly; chunks of several small
-  documents in one call. A smaller `embed_concurrency` is the workaround. Not yet known:
-  how much of the delay is other load on the gateway. Spec first (10.3, 14).
+- **Searches before indexing** (wished for 2026-12-31). Filling an index must not block the
+  service, even if it then takes longer. Seen on the DELPHI service while 3,277 one-chunk
+  documents were indexed: searches of 11 to 13 s and one 503 `search_timeout`, against
+  under 1 s otherwise. Queries wait at the gateway behind the indexing calls, not in the
+  service. Proposed in spec 14.3; to decide there: the second try and the defaults. Then
+  build it. Until then `ingest.embed_concurrency: 1` is the workaround.
 - **One index per collection.** Built for v0.4.0 (spec section 3, migration `0002`). Left:
   the backup recipe in the manual, and before a database is upgraded, deleting its extra
   indexes with the old version.
