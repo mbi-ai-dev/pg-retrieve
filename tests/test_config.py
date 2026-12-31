@@ -171,6 +171,8 @@ def test_config_hash_follows_results_not_deployment() -> None:
     assert tuned.config_hash != base.config_hash
     timeout = load_config({"PGR_SEARCH__TIMEOUT_MS": "1000"})
     assert timeout.config_hash != base.config_hash
+    embed = load_config({"PGR_SEARCH__EMBED__TIMEOUT_MS": "1000"})
+    assert embed.config_hash != base.config_hash
 
 
 def test_hash_and_info_leave_out_urls_and_secrets() -> None:
@@ -181,6 +183,10 @@ def test_hash_and_info_leave_out_urls_and_secrets() -> None:
     sections = a.results_sections()
     assert "secret.example" not in str(sections)
     assert "PGR_KEY" not in str(sections)
+    later = Config.model_validate(
+        {"models": {"endpoints": {"gw": {**gw, "background": {"quiet_ms": 5}}}}}
+    )
+    assert later.config_hash == a.config_hash  # when indexing calls run changes no result
 
 
 def test_prompt_text_does_not_enter_the_hash() -> None:

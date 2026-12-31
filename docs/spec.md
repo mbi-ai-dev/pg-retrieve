@@ -2383,7 +2383,7 @@ it is `lexical`, to wait for a worker's vectors.
   `ingest.lease_s` (default 600) and commits, so a crashed replica's claims run out and
   another replica takes them over.
 - With the claim it chunks the current version if its chunks are missing, builds lexical
-  data where a rebuild removed it (to `lexical`), embeds the chunks without a vector in batches of the model's `batch_size`,
+  data where a rebuild removed it (to `lexical`), embeds the chunks without a vector in batches of at most the model's `batch_size`,
   taking vectors from the cache where it can, and finishes with `ready`, the switch of
   9.3 and `queued` false. Each step commits on its own, so a taken-over claim resumes
   where the last one stopped. A row whose current version, or whose index
@@ -2395,7 +2395,7 @@ it is `lexical`, to wait for a worker's vectors.
   the wrong dimension, fails at once. A failure counts only for the document version and
   index settings the work began with: when either has changed since, it is dropped.
 - The queue holds no other work and runs no schedule of its own.
-- Its model calls are to give way to searches (proposed, 14.3 "Searches before indexing").
+- Its model calls give way to searches (14.3, "Searches before indexing").
 - Replacing a document replaces all of its chunks, because chunk ids and
   boundaries follow from the text. After the switch the old chunks and vectors are
   deleted; only `chunk_history` rows remain. A single document can therefore be replaced
@@ -3613,8 +3613,8 @@ Optional, with the backend from configuration (CLAUDE.md "No dedicated reranker"
 
 - **Time.** The whole request is bounded by `search.timeout_ms` (default 15,000). Model
   stages have their own timeouts and fall back as above, so a slow endpoint degrades
-  the result instead of failing it. (Not yet true for the embedding of the query, which
-  has no timeout of its own; proposed in 14.3, "Searches before indexing".) The database legs have a statement timeout of
+  the result instead of failing it; for the embedding of the query see 14.3, "Searches
+  before indexing". The database legs have a statement timeout of
   `search.db_timeout_ms` (default 5,000); a leg that times out fails the request with
   503, since a result without it would be misleading. A vector leg that finds its table
   locked by a rebuild does not time out but reports no hits (3.5).
@@ -3767,7 +3767,7 @@ models:
   that endpoint; a missing model is reported the same way. An unreachable endpoint is a
   warning, not a failure: the service starts with the affected stages degraded.
 
-**Searches before indexing (proposed 2026-12-31, not built).** Filling an index must not
+**Searches before indexing (decided 2026-12-31).** Filling an index must not
 slow searches down, even if it then takes longer.
 
 The cause is most likely a queue at the endpoint, not in the service. `max_concurrency`
@@ -3787,17 +3787,19 @@ as the start-up and compatibility checks, count as `query`.
 - A background call starts only when no query call is in flight or waiting, and none has
   ended within `background.quiet_ms` (default 1,000), since searches often come in groups.
 - So that steady searching cannot stop indexing, a background call that has waited
-  `background.max_wait_ms` (default 10,000) starts anyway.
+  `background.max_wait_ms` (default 10,000) as the next in line starts anyway.
 - A call in flight cannot be taken back, so its size is what a query may wait for. The
   queue adapts its batch: it starts with 1 text, doubles up to the model's `batch_size`
-  while a call takes less than half of `background.target_ms` (default 1,000), and halves
-  when a call takes longer than that or fails for a reason that is retried.
+  while a full batch takes less than half of `background.target_ms` (default 1,000), and
+  halves when a call takes longer than that or fails for a reason that is retried. The
+  size is kept per model and process, shared by the workers.
 - Waiting happens before the call, without a database connection. It counts against the
-  lease: the worker renews `lease_until` with each batch, which it does not do today.
+  lease, so the worker renews `lease_until` with each batch. A service that stops gives
+  the row back after the current batch, instead of finishing the document.
 
-*A search waits a bounded time.* Today the embedding of a query has no timeout of its
-own: the endpoint's 30 s is longer than `search.timeout_ms`, so a slow endpoint fails the
-search with 503 instead of leaving it lexical, against 13.10.
+*A search waits a bounded time.* The endpoint's 30 s is longer than `search.timeout_ms`, so
+without a timeout of its own a slow query embedding would fail the search with 503 instead
+of leaving it lexical (13.10).
 
 - `search.embed.timeout_ms` (default 5,000): after it the vector leg is `unavailable`, as
   for a failed embedding, and the lexical leg answers. A request with only vector queries
@@ -3827,15 +3829,16 @@ Consequences and limits:
   second try help against them.
 - `background` does not change results and stays out of the config hash (14.6);
   `search.embed` enters it, like the other search timeouts.
-- The metrics of model calls (15) get the class as an attribute, so the effect can be seen.
+- The spans of model calls carry the class (`pg_retrieve.background`, 15), so the effect
+  can be seen.
 
 Not proposed: a fixed number of calls per time, which is too slow on a fast endpoint and
 too fast on a busy one; and chunks of several documents in one call, which raises the
 throughput little here and makes each call longer.
 
-To decide: whether the second try is acceptable on a shared endpoint (in the idle
-measurement it would have added 2 calls to 50); and the defaults, which come from one
-short measurement on one endpoint.
+The second try was accepted for a shared endpoint: in the idle measurement it would have
+added 2 calls to 50. The defaults come from one short measurement on one endpoint; to be
+checked on a deployment.
 
 **Self-hosted models (decided 2026-12-05).** There is one model backend, `openai`. A
 model we run ourselves is served by vLLM with its OpenAI-compatible server and is
@@ -4015,6 +4018,7 @@ search:
   limit_max: 50
   rrf: {k: 60, top_bonus: 0, leg_weights: {lex: 1, vec: 1}, protect_k: 0}
   vec: {ef_search: 100, max_scan_tuples: 20000, exact_max: 5000}
+  embed: {timeout_ms: 5000, second_try_ms: 1000}  # of a query; second_try_ms null: off (14.3)
   expand:
     enabled: false
     backend: prompt                   # or qmd

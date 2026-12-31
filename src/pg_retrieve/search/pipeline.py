@@ -441,6 +441,8 @@ async def _embed(ctx: Context, targets: list[Target], queries: list[Planned]) ->
     state = _VecState({}, {})
     if not queries:
         return state
+    cfg = ctx.config.search.embed
+    second = None if cfg.second_try_ms is None else cfg.second_try_ms / 1000
     models: dict[str, Embedder] = {}
     for t in targets:
         reason, embedder = _model(ctx, t.index)
@@ -451,9 +453,15 @@ async def _embed(ctx: Context, targets: list[Target], queries: list[Planned]) ->
 
     async def one(fp: str, e: Embedder) -> tuple[str, dict[Planned, list[float]] | str]:
         try:
-            got = await asyncio.gather(
-                *(ctx.vectors.get(e, q.text, passage=q.source == "hyde") for q in queries)
-            )
+            async with asyncio.timeout(cfg.timeout_ms / 1000):
+                got = await asyncio.gather(
+                    *(
+                        ctx.vectors.get(e, q.text, passage=q.source == "hyde", second_try_s=second)
+                        for q in queries
+                    )
+                )
+        except TimeoutError:
+            return fp, "embedding failed: timed out"
         except EmbeddingError as exc:
             return fp, f"embedding failed: {exc}"
         return fp, dict(zip(queries, got, strict=True))

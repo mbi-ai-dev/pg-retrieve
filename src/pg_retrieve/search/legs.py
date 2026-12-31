@@ -22,6 +22,7 @@ from psycopg.errors import LockNotAvailable, UndefinedTable
 from pg_retrieve.config import Config
 from pg_retrieve.embedding import Embedder
 from pg_retrieve.embedding.inputs import document_prefix
+from pg_retrieve.embedding.second_try import embed_query
 from pg_retrieve.indexes import stats
 from pg_retrieve.indexes.store import Index
 from pg_retrieve.search.filters import Predicate
@@ -332,7 +333,14 @@ class QueryVectors:
         self.size = size
         self.cache: OrderedDict[tuple[str, str, str], list[float]] = OrderedDict()
 
-    async def get(self, embedder: Embedder, text: str, *, passage: bool = False) -> list[float]:
+    async def get(
+        self,
+        embedder: Embedder,
+        text: str,
+        *,
+        passage: bool = False,
+        second_try_s: float | None = None,
+    ) -> list[float]:
         prefix = (
             document_prefix(embedder.document_prefix, None) if passage else embedder.query_prefix
         )
@@ -340,7 +348,7 @@ class QueryVectors:
         if key in self.cache:
             self.cache.move_to_end(key)
             return self.cache[key]
-        vec = (await embedder.embed([prefix + text]))[0]
+        vec = (await embed_query(embedder, [prefix + text], second_try_s))[0]
         if self.size:
             self.cache[key] = vec
             while len(self.cache) > self.size:
