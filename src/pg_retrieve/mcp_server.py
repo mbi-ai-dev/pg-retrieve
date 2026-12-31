@@ -30,7 +30,7 @@ from mcp.types import (
     ToolAnnotations,
 )
 from psycopg import AsyncConnection
-from pydantic import Field, ValidationError
+from pydantic import Field, StrictFloat, StrictInt, ValidationError
 from pydantic_core import to_jsonable_python
 from starlette.datastructures import Headers
 from starlette.types import Receive, Scope, Send
@@ -289,8 +289,8 @@ def build(config: McpConfig) -> MCPServer:
 
     @server.tool(
         description="Read a document's text with line numbers, bounded: give at most one of "
-        "lines ({from, count} or {from, to}), section (a number such as 4.2, or a list of "
-        "heading titles) or pages ({from, to}). A long read is cut at a line; continue with "
+        'lines ({from, count} or {from, to}), section (a number as text, such as "4.2", or a list '
+        "of heading titles) or pages ({from, to}). A long read is cut at a line; continue with "
         "the returned `next` selector. Cite the line numbers as shown.",
         annotations=READ_ONLY,
         structured_output=False,
@@ -300,7 +300,7 @@ def build(config: McpConfig) -> MCPServer:
         doc_id: DocId,
         collection: InCollection = None,
         lines: dict[str, int] | None = None,
-        section: str | list[str] | None = None,
+        section: str | list[str] | StrictInt | StrictFloat | None = None,
         pages: dict[str, int] | None = None,
     ) -> CallToolResult:
         async def run(conn: AsyncConnection[Any], svc: Service, who: Caller) -> dict[str, Any]:
