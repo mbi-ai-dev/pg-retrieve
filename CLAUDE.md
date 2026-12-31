@@ -292,6 +292,8 @@ The core comes first: v1 needs it implemented before anything else can be tested
   links, embeds, per-reader link status, DELPHI mapping). Moved out of scope on
   2026-11-27: it belongs to the pg-retrieve-wiki repository and is kept here only until carried
   over. Where it says "extension", read pg-retrieve-wiki.
+- `docs/how-to/` — task recipes for operators, later part of the manual:
+  `back-up-and-restore.md`.
 - `docs/cern-infrastructure.md` — verified facts about DBOD, the AI gateway and
   ml.cern.ch, with dates. Update it when re-checked.
 - `docs/prior-art.md` — what qmd and its relatives actually do.
@@ -320,8 +322,8 @@ Verified facts go to `docs/cern-infrastructure.md`; decisions go to `docs/spec.m
   then decide whether the default of `background.quiet_ms` becomes 200, which was as good
   for searches and faster for indexing.
 - **One index per collection.** Built for v0.4.0 (spec section 3, migration `0002`). Left:
-  the backup recipe in the manual, and before a database is upgraded, deleting its extra
-  indexes with the old version.
+  before a database is upgraded, deleting its extra indexes with the old version. The backup
+  recipe is written; try it once with a copy of a large collection.
 - **Embedding model.** Candidates: `embeddinggemma-300m` on the gateway (multilingual,
   dimension measured, see `docs/cern-infrastructure.md`) and Qwen3-Embedding run by us on
   a T4 at ml.cern.ch.

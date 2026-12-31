@@ -1007,7 +1007,7 @@ before it changes the rebuild.
 
 The service has no backup function of its own. All its state is in one database schema
 (9.4), so PostgreSQL's `pg_dump` and `pg_restore` are the backup, run by whoever operates
-the database. The manual gives the recipe; the rules are:
+the database. The recipe is `docs/how-to/back-up-and-restore.md`; the rules are:
 
 - **Backup.** `pg_dump --format=custom --schema=<database.schema>` is a consistent
   snapshot while the service runs. It holds documents, chunks, vectors and settings, so a
