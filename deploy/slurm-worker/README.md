@@ -3,7 +3,8 @@
 `fill.sbatch` rebuilds and embeds collections on a GPU cluster with SLURM and Singularity
 (or Apptainer). The job starts vLLM, compares its vectors with the service's, rebuilds and
 fills one collection after the other, and exits. An error or the time limit ends it too, and
-a resubmitted job goes on with the documents that are left. Not yet run on a real cluster.
+a resubmitted job goes on with the documents that are left. First used on 2026-12-31 for
+83,000 chunks in about 50 minutes on one GPU (`docs/cern-infrastructure.md`).
 
 The job talks to the service over HTTPS only. It sends document text to no one else: vLLM
 listens on localhost, with a key made for the job.
@@ -58,5 +59,21 @@ Start with a small test collection.
 ```sh
 sbatch -p <gpu queue> --export=ALL,PGR_DIR="$PGR_DIR" fill.sbatch test/gpu-trial
 ```
+
+Then give all collections in one job. If it stops early, submit the same command again.
+
+Where the batch queue is slow and the cluster has an interactive one, the same script runs
+under `srun`, best inside `tmux`:
+
+```sh
+srun -p <gpu queue> --qos=<interactive> --gres=gpu:1 --cpus-per-task=4 --mem=16G \
+  --time=01:00:00 --export=ALL,PGR_DIR="$PGR_DIR" \
+  bash fill.sbatch test/gpu-trial >>fill.log 2>&1
+grep -E '^(==|failed|[0-9]+ filled|all coll)' fill.log
+```
+
+`400 Bad Request` lines from vLLM are expected: the input was over the model's limit and is
+sent again shortened. `N chunks truncated` counts these; their full text is still stored and
+found by the lexical leg.
 
 While a collection is rebuilt, search finds only its documents that are already filled.

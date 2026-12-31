@@ -340,8 +340,8 @@ route of its own, with its own visibility:
   chat page could call the APIs as the signed-in user. The chat must sanitise the
   Markdown it displays and must not leave tokens where page scripts can read them.
 - MBI has a name of its own: other users, sign-in and data.
-- `search-delphi-amaldi.app.cern.ch` stays for the trial until nothing uses it. Path routes
-  are not tried yet; `/mcp`, limited to CERN, is a good first test.
+- In use on the trial since 2026-12-26 for `/api` and `/mcp`, both limited to CERN; the old
+  name `search-delphi-amaldi.app.cern.ch` was removed on 2026-12-31.
 
 Open before AMALDI is opened:
 
