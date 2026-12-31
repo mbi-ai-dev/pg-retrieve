@@ -131,8 +131,9 @@ def create_app(
         group_lookups.pool = pool
         verifier = app.state.service.verifier
         stop = asyncio.Event()
+        paces = queue.Paces(config)
         workers = [
-            asyncio.create_task(queue.run(pool, config, models, stop))
+            asyncio.create_task(queue.run(pool, config, models, stop, paces))
             for _ in range(config.ingest.embed_concurrency)
         ]
         if config.lexical.bm25.check_interval_s:

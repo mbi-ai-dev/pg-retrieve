@@ -17,10 +17,11 @@ from typing import Any
 from psycopg import AsyncConnection, sql
 from psycopg_pool import AsyncConnectionPool
 
-from pg_retrieve.config import Config
-from pg_retrieve.embedding import Embedder, PermanentEmbeddingError
+from pg_retrieve.config import BackgroundConfig, Config
+from pg_retrieve.embedding import Embedder, EmbeddingError, PermanentEmbeddingError
 from pg_retrieve.embedding.documents import embed_documents
 from pg_retrieve.embedding.inputs import embedding_input
+from pg_retrieve.embedding.turns import Pace, background
 from pg_retrieve.indexes import fill
 from pg_retrieve.indexes.store import Index, by_id
 
@@ -36,6 +37,22 @@ class Claim:
     index_id: int
     revision: int | None = None  # of the index when the work began (3.5)
     version: str | None = None  # of the document when the work began
+
+
+class Paces:
+    """The batch sizes of this process, per embedding model and shared by its workers."""
+
+    def __init__(self, config: Config) -> None:
+        self.models = config.models
+        self.paces: dict[str, Pace] = {}
+
+    def of(self, name: str, embedder: Embedder) -> Pace:
+        if name not in self.paces:
+            spec = self.models.embedding.get(name)
+            ep = self.models.endpoints.get(spec.endpoint) if spec and spec.endpoint else None
+            cfg = ep.background if ep else BackgroundConfig()
+            self.paces[name] = Pace(cfg.target_ms, embedder.batch_size)
+        return self.paces[name]
 
 
 async def claim(conn: AsyncConnection[Any], lease_s: int) -> Claim | None:
@@ -56,7 +73,11 @@ async def claim(conn: AsyncConnection[Any], lease_s: int) -> Claim | None:
 
 
 async def work_once(
-    pool: AsyncConnectionPool, config: Config, embedders: Mapping[str, Embedder]
+    pool: AsyncConnectionPool,
+    config: Config,
+    embedders: Mapping[str, Embedder],
+    stop: asyncio.Event | None = None,
+    paces: Paces | None = None,
 ) -> bool:
     """Claim and process one row; False when there was nothing to do."""
     async with pool.connection() as conn:
@@ -64,15 +85,23 @@ async def work_once(
     if c is None:
         return False
     try:
-        await process(pool, embedders, c)
+        await process(pool, config, embedders, c, stop, paces or Paces(config))
     except Exception as exc:
         await _failed(pool, config, c, exc)
     return True
 
 
-async def process(pool: AsyncConnectionPool, embedders: Mapping[str, Embedder], c: Claim) -> None:
+async def process(
+    pool: AsyncConnectionPool,
+    config: Config,
+    embedders: Mapping[str, Embedder],
+    c: Claim,
+    stop: asyncio.Event | None,
+    paces: Paces,
+) -> None:
     """Do what is missing for one document. A document or an index that changed since the
-    work began ends it: the change has reset the row, and the next claim starts over."""
+    work began ends it: the change has reset the row, and the next claim starts over.
+    When the service stops, the rest is given back after the current batch."""
     async with pool.connection() as conn:
         doc = await fill.lock_document(conn, c.document_id, share=True)
         index = await by_id(conn, c.index_id, "share")
@@ -90,19 +119,28 @@ async def process(pool: AsyncConnectionPool, embedders: Mapping[str, Embedder], 
             return
     assert index.embed_model is not None
     embedder = embedders[index.embed_model]
+    pace = paces.of(index.embed_model, embedder)
     context = bool(index.chunker_options.get("context_header", False))
     while True:
         async with pool.connection() as conn:
             if not await _unchanged(conn, doc, index):
                 return
-            rows = await _without_vectors(conn, index, doc, embedder.batch_size)
+            rows = await _without_vectors(conn, index, doc, pace.size)
         if not rows:
             break
         texts = [
             embedding_input(embedder.document_prefix, doc.title, hp, text, context)
             for _, hp, text in rows
         ]
-        embedded = await embed_documents(embedder, texts)
+        with background() as job:  # gives way to searches (14.3)
+            try:
+                embedded = await embed_documents(embedder, texts)
+            except PermanentEmbeddingError:
+                raise
+            except EmbeddingError:
+                pace.slower(len(texts))
+                raise
+        pace.done(len(texts), job.longest)
         if any(len(e.vector) != index.embed_dim for e in embedded):
             raise PermanentEmbeddingError(
                 f"the model returned a vector that is not of dimension {index.embed_dim}"
@@ -119,6 +157,10 @@ async def process(pool: AsyncConnectionPool, embedders: Mapping[str, Embedder], 
                     for (row_id, _, _), e in zip(rows, embedded, strict=True)
                 ],
             )
+            stopping = stop is not None and stop.is_set()
+            await _lease(conn, c, None if stopping else config.ingest.lease_s)
+        if stopping:
+            return
     async with pool.connection() as conn:
         if not await _unchanged(conn, doc, index):
             return
@@ -148,6 +190,15 @@ async def _without_vectors(
         (index.id, doc.id, doc.version, limit),
     )
     return [(int(r[0]), list(r[1]), str(r[2])) for r in await cur.fetchall()]
+
+
+async def _lease(conn: AsyncConnection[Any], c: Claim, lease_s: int | None) -> None:
+    """Renew the claim, or give the row back for the next one to go on with."""
+    await conn.execute(
+        "UPDATE document_index_state SET lease_until = now() + make_interval(secs => %s)"
+        " WHERE document_id = %s AND index_id = %s AND queued",
+        (lease_s, c.document_id, c.index_id),
+    )
 
 
 async def _done(conn: AsyncConnection[Any], c: Claim) -> None:
@@ -192,11 +243,12 @@ async def run(
     config: Config,
     embedders: Mapping[str, Embedder],
     stop: asyncio.Event,
+    paces: Paces,
 ) -> None:
     """One worker: process rows until stopped, waiting when there is nothing to do."""
     while not stop.is_set():
         try:
-            busy = await work_once(pool, config, embedders)
+            busy = await work_once(pool, config, embedders, stop, paces)
         except Exception:
             log.exception("queue worker error")
             busy = False

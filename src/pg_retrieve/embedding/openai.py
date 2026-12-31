@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import time
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from typing import Any
@@ -18,6 +19,7 @@ from opentelemetry.trace import Span, SpanKind, Status, StatusCode
 
 from pg_retrieve.config import EmbeddingModel, EndpointConfig
 from pg_retrieve.embedding.errors import EmbeddingError, InputTooLongError, PermanentEmbeddingError
+from pg_retrieve.embedding.turns import Turns, current_job
 
 CHECK_TEXT = "pg-retrieve start-up check"
 USER_AGENT = "pg-retrieve"
@@ -51,6 +53,7 @@ class Endpoint:
             transport=transport,
         )
         self.limit = asyncio.Semaphore(cfg.max_concurrency)
+        self.turns = Turns(cfg.background)  # searches before indexing (14.3)
         self.host = httpx.URL(cfg.base_url).host
         self.tracer: trace.Tracer = trace.NoOpTracer()  # the service sets its own (15.3)
         self.capture = False  # telemetry.capture_content (15.5)
@@ -67,6 +70,7 @@ class Endpoint:
             span.set_attribute("gen_ai.operation.name", operation)
             span.set_attribute("gen_ai.provider.name", "openai")
             span.set_attribute("gen_ai.request.model", model)
+            span.set_attribute("pg_retrieve.background", current_job() is not None)
             if self.host:
                 span.set_attribute("server.address", self.host)
             try:
@@ -85,13 +89,18 @@ class Endpoint:
     async def _send(self, method: str, path: str, body: dict[str, Any] | None) -> Any:
         headers: dict[str, str] = {}
         propagate.inject(headers)  # the model span's trace context (15.2)
-        async with self.limit:
+        job = current_job()
+        async with self.turns.take(job), self.limit:
+            start = time.monotonic()
             try:
                 r = await self.client.request(method, path, json=body, headers=headers)
             except httpx.TimeoutException as exc:
                 raise EmbeddingError(f"{self.name}: timed out") from exc
             except httpx.HTTPError as exc:
                 raise EmbeddingError(f"{self.name}: {type(exc).__name__}") from exc
+            finally:
+                if job is not None:
+                    job.took(time.monotonic() - start)
         if r.status_code == 429 or r.status_code >= 500:
             raise EmbeddingError(f"{self.name}: HTTP {r.status_code}")
         if r.status_code >= 400:

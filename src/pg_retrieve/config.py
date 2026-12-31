@@ -238,11 +238,21 @@ class AuthConfig(Section):
 # models (14.3) ---------------------------------------------------------------------
 
 
+class BackgroundConfig(Section):
+    """How the queue's calls give way to searches (14.3)."""
+
+    max_concurrency: int = Field(1, ge=1)
+    quiet_ms: int = Field(1000, ge=0)
+    max_wait_ms: int = Field(10000, ge=0)
+    target_ms: int = Field(1000, ge=1)
+
+
 class EndpointConfig(Section):
     base_url: str
     api_key_secret: str | None = None
     timeout_ms: int = Field(30000, ge=1)
     max_concurrency: int = Field(8, ge=1)
+    background: BackgroundConfig = BackgroundConfig()
 
 
 class EmbeddingModel(Section):
@@ -386,6 +396,13 @@ class VecConfig(Section):
     exact_max: int = Field(5000, ge=0)
 
 
+class QueryEmbedConfig(Section):
+    """The embedding of a query (14.3)."""
+
+    timeout_ms: int = Field(5000, ge=1)
+    second_try_ms: int | None = Field(1000, ge=1)  # None: no second try
+
+
 class ExpandConfig(Section):
     enabled: bool = False
     backend: Literal["prompt", "qmd"] = "prompt"
@@ -440,6 +457,7 @@ class SearchConfig(Section):
     limit_max: int = Field(50, ge=1)
     rrf: RrfConfig = RrfConfig()
     vec: VecConfig = VecConfig()
+    embed: QueryEmbedConfig = QueryEmbedConfig()
     expand: ExpandConfig = ExpandConfig()
     rerank: RerankConfig = RerankConfig()
     cache: SearchCacheConfig = SearchCacheConfig()
@@ -571,6 +589,7 @@ class Config(Section):
         for endpoint in out["models"]["endpoints"].values():
             endpoint.pop("base_url", None)
             endpoint.pop("api_key_secret", None)
+            endpoint.pop("background", None)  # when a vector is made, not which (14.3)
         out["prompts"] = {name: {"version": p.version} for name, p in self.prompts.items()}
         return out
 

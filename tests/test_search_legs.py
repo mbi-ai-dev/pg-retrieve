@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import math
 import re
 import zlib
@@ -15,7 +16,7 @@ from helpers import Cli, h, token_for
 from psycopg import AsyncConnection
 
 from pg_retrieve.auth import store as auth_store
-from pg_retrieve.config import EmbeddingModel
+from pg_retrieve.config import EmbeddingModel, QueryEmbedConfig
 from pg_retrieve.indexes import queue
 from pg_retrieve.normalising import Normaliser
 from pg_retrieve.search import legs, lexquery
@@ -411,4 +412,29 @@ def test_search_without_the_model(client: TestClient, corpus: str) -> None:
     assert body["vector_unavailable"] == {COLL: "model bow is not available"}
     assert body["hits"][0]["doc_id"] == "charm"  # the lexical leg alone
     r = search(client, corpus, query="charm", mode="vec")
+    assert (r.status_code, r.json()["error"]) == (503, "model_unavailable")
+
+
+def test_a_slow_query_embedding_leaves_the_search_lexical(
+    client: TestClient, corpus: str, embedders: dict[str, Any]
+) -> None:
+    svc = client.app.state.service  # type: ignore[attr-defined]
+    quick = svc.config.search.model_copy(
+        update={"embed": QueryEmbedConfig(timeout_ms=100, second_try_ms=20)}
+    )
+    svc.config = svc.config.model_copy(update={"search": quick})
+    calls = 0
+
+    async def hang(texts: Sequence[str]) -> list[list[float]]:
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(60)
+        raise AssertionError
+
+    embedders["bow"].embed = hang
+    r = client.post("/search", json={"query": "silicon tracker"}, headers=h(corpus))
+    assert r.status_code == 200, r.text
+    assert r.json()["vector_unavailable"] == {COLL: "embedding failed: timed out"}
+    assert calls == 2
+    r = client.post("/search", json={"query": "silicon", "mode": "vec"}, headers=h(corpus))
     assert (r.status_code, r.json()["error"]) == (503, "model_unavailable")

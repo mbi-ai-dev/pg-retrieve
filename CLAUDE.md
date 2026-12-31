@@ -315,12 +315,8 @@ The core comes first: v1 needs it implemented before anything else can be tested
 Verified facts go to `docs/cern-infrastructure.md`; decisions go to `docs/spec.md`
 (pg-retrieve-wiki decisions go to the pg-retrieve-wiki repository).
 
-- **Searches before indexing** (wished for 2026-12-31). Filling an index must not block the
-  service, even if it then takes longer. Seen on the DELPHI service while 3,277 one-chunk
-  documents were indexed: searches of 11 to 13 s and one 503 `search_timeout`, against
-  under 1 s otherwise. Queries wait at the gateway behind the indexing calls, not in the
-  service. Proposed in spec 14.3; to decide there: the second try and the defaults. Then
-  build it. Until then `ingest.embed_concurrency: 1` is the workaround.
+- **Searches before indexing.** Built (spec 14.3). Left: check the defaults on the DELPHI
+  service with a load running, then remove its workaround `ingest.embed_concurrency: 1`.
 - **One index per collection.** Built for v0.4.0 (spec section 3, migration `0002`). Left:
   the backup recipe in the manual, and before a database is upgraded, deleting its extra
   indexes with the old version.

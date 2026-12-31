@@ -33,6 +33,7 @@ from test_indexes_api import (  # noqa: F401
 
 from pg_retrieve.client import content_hash
 from pg_retrieve.embedding import PermanentEmbeddingError
+from pg_retrieve.indexes import queue
 from pg_retrieve.indexes import rebuild as rebuild_mod
 
 pytestmark = pytest.mark.db
@@ -245,8 +246,8 @@ def test_work_from_before_a_rebuild_is_discarded(
     drain(client)
     st = state(db, "rb")
     assert (st["state"], st["queued"], st["attempts"], st["error"]) == ("ready", False, 0, None)
-    # one batch of the old chunks, thrown away, then every new chunk once
-    assert len(fake.inputs) == fake.batch_size + st["n_chunks"]
+    # the first batch, one old chunk, thrown away, then every new chunk once
+    assert len(fake.inputs) == 1 + st["n_chunks"]
     assert vector_count(db) == st["n_chunks"] == count(db, "chunks")
 
 
@@ -343,3 +344,64 @@ def test_the_rebuild_is_audited(
     ((name, detail),) = cur.fetchall()
     assert name == COLL
     assert detail == {"settings": ["embedding"], "removed": ["vectors"], "fill": "server"}
+
+
+def test_a_stopping_service_gives_the_row_back(
+    client: TestClient,
+    writer: str,  # noqa: F811
+    root: str,
+    fake: FakeEmbedder,  # noqa: F811
+    db: psycopg.Connection,  # noqa: F811
+) -> None:
+    rebuild(client, root, COLL, embedding="fake")
+    put(client, writer, "doc")
+    svc = client.app.state.service  # type: ignore[attr-defined]
+    paces = queue.Paces(svc.config)
+
+    def once(stop: asyncio.Event | None) -> bool:
+        assert client.portal is not None
+        out: bool = client.portal.call(
+            queue.work_once, svc.pool, svc.config, svc.embedders, stop, paces
+        )
+        return out
+
+    stop = asyncio.Event()
+    stop.set()
+    assert once(stop)
+    assert len(fake.inputs) == 1  # the first batch, stored; the rest is left
+    assert vector_count(db) == 1
+    cur = db.execute("SELECT queued, lease_until, attempts FROM document_index_state")
+    assert cur.fetchone() == (True, None, 0)
+    assert once(None)  # claimed at once, not after the lease
+    st = state(db, "doc")
+    assert (st["state"], st["queued"]) == ("ready", False)
+    assert len(fake.inputs) == st["n_chunks"] > 1
+    assert paces.of("fake", fake).size == fake.batch_size  # fast answers: full batches
+
+
+def test_each_batch_renews_the_lease(
+    client: TestClient,
+    writer: str,  # noqa: F811
+    root: str,
+    fake: FakeEmbedder,  # noqa: F811
+    db: psycopg.Connection,  # noqa: F811
+) -> None:
+    rebuild(client, root, COLL, embedding="fake")
+    put(client, writer, "doc")
+    svc = client.app.state.service  # type: ignore[attr-defined]
+    left: list[float] = []
+    embed = fake.embed
+
+    async def slow(texts: Sequence[str]) -> list[list[float]]:
+        async with svc.pool.connection() as conn:
+            q = "SELECT extract(epoch FROM lease_until - now())::float FROM document_index_state"
+            (seconds,) = await (await conn.execute(q)).fetchone()
+            left.append(seconds)
+            # as if the call had taken nearly the whole lease
+            await conn.execute("UPDATE document_index_state SET lease_until = now() + '5 s'")
+        return await embed(texts)
+
+    fake.embed = slow  # type: ignore[method-assign]
+    drain(client)
+    assert len(left) > 1
+    assert min(left) > svc.config.ingest.lease_s - 60
