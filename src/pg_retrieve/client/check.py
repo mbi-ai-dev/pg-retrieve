@@ -130,7 +130,8 @@ def run(args: argparse.Namespace, client: Client | None = None) -> int:
     cfg = EndpointConfig(base_url=embed_url, timeout_ms=max(1, int(args.timeout * 1000)))
     with client:
         try:
-            target = target_of(client, args.collection, args.embed_model)
+            # before a rebuild for a new chunker the index still has the old version
+            target = target_of(client, args.collection, args.embed_model, same_chunker=False)
             result = asyncio.run(_run(client, target, cfg, args.samples, args.min_cosine))
         except FillError as exc:
             print(f"{name}: {exc}", file=sys.stderr)

@@ -3817,7 +3817,10 @@ vectors.
   documents in `doc_id` order, in any state, and builds two inputs from each: a
   document input (its middle chunk, as 12.8 embeds it) and a query input (the query
   prefix and the document's title). It embeds them through both servers, in requests
-  within the service's limit.
+  within the service's limit. Unlike `fill`, it accepts an index made with another
+  version of the chunker and cuts the samples with its own: both servers get the same
+  inputs either way, and the check must be possible before the rebuild that brings in
+  the new version (3.5).
 - **Verdict.** The cosine of each input's two vectors. The check passes when the lowest
   is at least `--min-cosine` (default 0.99). The report gives the lowest and mean cosine
   for documents and for queries, the three worst inputs by `doc_id`, and, for

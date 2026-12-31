@@ -15,6 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 from helpers import Cli, h, make_collection, rebuild, token_for
 
+from pg_retrieve.chunking import markdown
 from pg_retrieve.client import Client
 from pg_retrieve.client.check import check, run
 from pg_retrieve.client.fill import FillError, fill, target_of
@@ -268,6 +269,14 @@ def test_command(
     out = json.loads(text[text.index('{\n  "passed"') :])  # after the app's log lines
     assert out["passed"] is True
     assert out["fingerprint"] == writer.get_index(COLL)["embedding"]["fingerprint"]
+
+    # before the rebuild for a new chunker the index still has the old version
+    with monkeypatch.context() as m:
+        m.setattr(markdown.MarkdownChunker, "version", "999")
+        assert run(args, writer) == 0
+        with pytest.raises(FillError, match="install the service's"):
+            target_of(writer, COLL, None)
+    capsys.readouterr()
 
     local.alter = lambda t: t.upper()
     args.json = False
