@@ -26,6 +26,45 @@ _UNREADABLE = (yaml.YAMLError, ValueError, LookupError, AttributeError, TypeErro
 """PyYAML's constructors raise plain errors for values such as `1995-00-00` or `!!int ""`."""
 _LEFT_OUT = object()
 
+MAX_COPIED = 100_000
+"""What the aliases of one frontmatter may repeat, in values plus characters."""
+
+
+class _CopiedTooMuch(yaml.MarkedYAMLError):
+    pass
+
+
+class _Loader(yaml.SafeLoader):
+    """Refuses aliases that would repeat more than `MAX_COPIED`. A few nested aliases or
+    merge keys can stand for billions of values, so this counts them while the document is
+    composed, where an alias is still a reference and nothing has been copied."""
+
+    def __init__(self, stream: str) -> None:
+        super().__init__(stream)
+        self._size = 0  # of what was composed so far, with every alias written out
+        self._copied = 0
+        self._sizes: dict[yaml.Node, int] = {}
+
+    def compose_node(self, parent: yaml.Node | None, index: Any) -> yaml.Node | None:
+        alias = self.check_event(yaml.AliasEvent)
+        mark = self.peek_event().start_mark  # type: ignore[no-untyped-call]
+        before = self._size
+        node = super().compose_node(parent, index)
+        if node is None:
+            return None
+        if alias:
+            size = self._sizes.get(node)
+            if size is None:
+                raise yaml.MarkedYAMLError(problem="alias to itself", problem_mark=mark)
+            self._size += size
+            self._copied += size
+            if self._copied > MAX_COPIED:
+                raise _CopiedTooMuch(problem="aliases repeat too much", problem_mark=mark)
+        else:
+            self._size += 1 + (len(node.value) if isinstance(node, yaml.ScalarNode) else 0)
+            self._sizes[node] = self._size - before
+        return node
+
 
 def _plain(value: Any, path: str, left_out: list[str]) -> Any:
     """The value as plain JSON, with dates and timestamps as ISO strings. What JSON or the
@@ -68,13 +107,14 @@ def split_frontmatter(text: str) -> Parsed:
             return Parsed({}, 0, ["frontmatter is not closed; read as body"])
         pos = end + 1
     try:
-        data = yaml.safe_load(header)
+        data = yaml.load(header, _Loader)
         left_out: list[str] = []
         values = _plain(data, "", left_out)
     except _UNREADABLE as exc:
         mark = getattr(exc, "problem_mark", None)
         where = f" at line {mark.line + 2}" if mark is not None else ""
-        return Parsed({}, body_start, [f"frontmatter does not parse{where}; ignored"])
+        what = "aliases repeat too much" if isinstance(exc, _CopiedTooMuch) else "does not parse"
+        return Parsed({}, body_start, [f"frontmatter {what}{where}; ignored"])
     if data is None:
         return Parsed({}, body_start)
     if not isinstance(data, dict):
