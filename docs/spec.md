@@ -2813,6 +2813,14 @@ with versions, the models in use per stage (backend, model name, fingerprint, di
 the lexical backend, the index settings per readable collection (3.3), and the profile and
 lexicon versions. It lets an evaluation run record exactly what it measured (CLAUDE.md).
 
+The models and the lexical backend are those of the configuration, which new collections
+get. What a collection really uses stands under `collections`, an object with an entry per
+collection the caller can read, by name: `profile` (`name@version` or `null`) and `index`,
+the settings as `GET /collections/{c}/index` returns them (3.3), among them the chunker
+options, the model entry and the lexicon as `name@version`, without the counts, which cost
+more and have their own route. Collections the caller cannot read are left out, not
+mentioned (1.5).
+
 ### 11.7 Decisions taken
 
 - The HTTP API mirrors the MCP tools for search and reading, so the two cannot drift

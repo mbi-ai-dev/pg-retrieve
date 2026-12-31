@@ -328,7 +328,6 @@ Verified facts go to `docs/cern-infrastructure.md`; decisions go to `docs/spec.m
 - **One index per collection.** Built for v0.4.0 (spec section 3, migration `0002`). Left:
   the backup recipe in the manual, and before a database is upgraded, deleting its extra
   indexes with the old version.
-- **`/info`.** The index settings per readable collection (spec 11.6) are not reported yet.
 - **Embedding model.** Candidates: `embeddinggemma-300m` on the gateway (multilingual,
   dimension measured, see `docs/cern-infrastructure.md`) and Qwen3-Embedding run by us on
   a T4 at ml.cern.ch.
