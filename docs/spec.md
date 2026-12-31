@@ -1260,6 +1260,27 @@ bodies as these tools (11.7).
   7.4) and an optional `collection`. Without it the id is looked up in every readable
   collection; an id found in several is the error `ambiguous`, listing them. Search hits
   carry the collection, so an agent following a hit can always pass it.
+- **Secondary collections (proposed 2026-12-31, not built).** A deployment may keep a second
+  text for its documents under the same ids, such as summaries in a collection of their own.
+  Every id is then `ambiguous`, and agents leave out the collection even when told to: with
+  such a collection, 25 of 216 tool calls of one agent test failed for this reason.
+  `mcp.secondary_collections` lists collection names or prefixes with a trailing `/*`, as in
+  grants (1.2):
+  - Without `collection`, an id found in several readable collections is looked up again
+    without the secondary ones. If exactly one is left, it is read; otherwise the error stays
+    `ambiguous` and lists all of them.
+  - An id found only in a secondary collection is read there, as today.
+  - A given `collection` always wins, and search, listings and rights do not change.
+  - The response names the collection it read, as today, so the choice is visible.
+
+  Only the caller's readable collections count, so a caller who may read the secondary text
+  but not the original gets the former and learns nothing about the latter. The setting is by
+  name and gives the core no notion of a summary (4.8). It does not change search results and
+  stays out of the config hash (14.6). Default: empty, so nothing changes.
+
+  Considered instead: other ids for the second text, which loses the link that the equal id
+  gives; and a property of the collection, which needs a migration and an API for it. To be
+  decided: whether the setting in the configuration is enough.
 - **Line ranges.** `lines` is `{"from": n, "count": c}` or `{"from": n, "to": m}`, 1-based
   and inclusive, over the lines of the stored file including its frontmatter (4.6). A
   range past the end is cut to the end; a `from` past the end is an error naming
