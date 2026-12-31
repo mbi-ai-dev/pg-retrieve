@@ -317,8 +317,8 @@ Verified facts go to `docs/cern-infrastructure.md`; decisions go to `docs/spec.m
 
 - **Searches before indexing.** Built and measured with a small load (spec 14.3,
   `docs/cern-infrastructure.md`). Left: watch the next large load through the service, and
-  see whether `background.quiet_ms` can be shorter, since indexing became about three times
-  slower while people search.
+  then decide whether the default of `background.quiet_ms` becomes 200, which was as good
+  for searches and faster for indexing.
 - **One index per collection.** Built for v0.4.0 (spec section 3, migration `0002`). Left:
   the backup recipe in the manual, and before a database is upgraded, deleting its extra
   indexes with the old version.
