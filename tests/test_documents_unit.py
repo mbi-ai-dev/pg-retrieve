@@ -41,6 +41,45 @@ def test_frontmatter_closed_with_dots() -> None:
     assert split_frontmatter("---\na: 1\n...\nbody").frontmatter == {"a": 1}
 
 
+def test_frontmatter_aliases() -> None:
+    text = "---\na: &x [1, 2]\nb: *x\nbase: &m {k: v}\nc:\n  <<: *m\n  z: 1\n---\nbody"
+    parsed = split_frontmatter(text)
+    assert parsed.frontmatter == {
+        "a": [1, 2],
+        "b": [1, 2],
+        "base": {"k": "v"},
+        "c": {"k": "v", "z": 1},
+    }
+    assert parsed.warnings == []
+
+
+def nested(first: str, item: str) -> str:
+    """Six levels of ten aliases each: a million values, enough to notice, not to harm."""
+    lines = [f"a0: &a0 {first}"]
+    lines += [f"a{i}: &a{i} " + item % ", ".join([f"*a{i - 1}"] * 10) for i in range(1, 7)]
+    return "\n".join(lines)
+
+
+@pytest.mark.parametrize(
+    ("header", "warning"),
+    [
+        (nested("x", "[%s]"), "aliases repeat too much at line 7"),
+        (nested("{k: v}", "{<<: [%s]}"), "aliases repeat too much at line 7"),
+        (
+            f"s: &s {'x' * 5000}\nl: [{', '.join(['*s'] * 100)}]",
+            "aliases repeat too much at line 3",
+        ),
+        ("a: &a [*a]", "does not parse at line 2"),
+    ],
+    ids=["lists", "merge keys", "one long string", "itself"],
+)
+def test_frontmatter_aliases_that_repeat_too_much(header: str, warning: str) -> None:
+    parsed = split_frontmatter(f"---\n{header}\n---\nbody")
+    assert parsed.frontmatter == {}
+    assert parsed.warnings == [f"frontmatter {warning}; ignored"]
+    assert parsed.body_start == len(header) + 9
+
+
 def test_title_rules() -> None:
     text = "---\nx: 1\n---\nintro\n# First H1\n## Sub\n"
     start = split_frontmatter(text).body_start

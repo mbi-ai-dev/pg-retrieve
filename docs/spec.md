@@ -2308,7 +2308,10 @@ ids, for pruning (10.5).
   plain. A header that is not a mapping counts as unparsable (9.2), as does one with a
   value YAML cannot build, such as the date `1995-00-00`. A single value that JSON or the
   database cannot hold (`.nan`, `!!binary`, `!!set`, a string with a NUL character) is left
-  out, and a warning names it. Neither stops the write.
+  out, and a warning names it. Neither stops the write. Aliases (`*name`) and merge keys
+  (`<<`) work, but may repeat at most 100,000 values and characters in all, counted before
+  anything is copied: a few nested aliases can stand for billions of values. Above that, or
+  when an alias refers to itself, the header counts as unparsable.
 - **Title**: `metadata.title` when it is a non-empty string, else the first level-1
   ATX heading (`# ...`) after the frontmatter, else the `doc_id`.
 - **Origin.** The body may carry `"origin": "ingest"` (default `"api"`); ingestion
