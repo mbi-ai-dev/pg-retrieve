@@ -156,8 +156,12 @@ def run(args: argparse.Namespace, client: Client | None = None) -> int:
     return 0 if report.ok else 1
 
 
-def target_of(client: Client, collection: str, serving_name: str | None) -> Target:
-    """The index's chunker and model entry, checked against this client (10.4)."""
+def target_of(
+    client: Client, collection: str, serving_name: str | None, *, same_chunker: bool = True
+) -> Target:
+    """The index's chunker and model entry, checked against this client (10.4). Without
+    `same_chunker` the index may have another version of the chunker: enough to compare
+    two model servers (14.3), not to post chunks."""
     info = client.get_index(collection)
     embedding = info.get("embedding")
     if not embedding:
@@ -178,7 +182,7 @@ def target_of(client: Client, collection: str, serving_name: str | None) -> Targ
         version = chunking.chunker_version(info["chunker"], info["chunker_options"])
     except ChunkerError as exc:
         raise FillError(f"{exc}; install the service's pg-retrieve version") from exc
-    if version != info["chunker_version"]:
+    if same_chunker and version != info["chunker_version"]:
         raise FillError(
             f"this client's chunker gives {version}, the index has {info['chunker_version']}: "
             "install the service's pg-retrieve version"
