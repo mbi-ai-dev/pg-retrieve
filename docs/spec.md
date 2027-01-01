@@ -798,15 +798,18 @@ vocabulary.
   upload creates the next version with its content hash, and nothing is edited in place.
 - **Scope.** A lexicon belongs either to one collection or to the service.
   - Collection lexicons are uploaded by an `admin` of that collection and can be used
-    only by the index of that collection.
+    only by the index of that collection. With service-wide settings (3.1) no index can use
+    them any more; they are removed with that change.
   - Service lexicons are uploaded by service administrators and can be used by every index.
   - The package ships the `physics` lexicon (the DELPHI vocabulary exported from the
     sibling repository). The service registers it as a service lexicon at start-up when
     its hash is not yet present, so a fresh installation works without an upload.
-- **An index pins a version.** Its settings name a normaliser and, if it uses one, a
-  lexicon reference `name@version` or `name@latest`. The reference is resolved once, at
-  creation or rebuild, to an exact version; `latest` never moves an existing index. A
-  lexicon change is therefore a rebuild (3.5), which redoes only the lexical data.
+- **An index pins a version.** The service configuration names the normaliser and, if it
+  uses one, a service lexicon as `index.lexicon: name@version`. `name@latest` is refused
+  there, since collections created at different times would get different versions. Each
+  index records the exact version it was built with. A lexicon change is therefore a new
+  version in the configuration and a rebuild of each collection (3.5), which redoes only
+  the lexical data.
 - **Validation.** On upload the server checks the JSON against the schema of 2.3, rejects
   unknown sections, rejects regexes in collection lexicons, and enforces a size limit
   (`lexicon.max_bytes`, default 1 MB). The normaliser factory must accept it.
@@ -870,6 +873,15 @@ exactly one. It can be recomputed from the stored documents at any time.
 Comparing chunkers, embedding models or normalisers, and going back to an earlier state,
 are done with a copy of the database (3.7), not with several indexes side by side.
 
+**Service settings and collection settings (decided 2027-01-01, not built yet).** What
+makes scores comparable is set once for the service, in the configuration (`index.*`,
+14.4): the embedding model, the normaliser with its lexicon, and the lexical backend. So a
+search over several collections has one ranking (13.6). A collection chooses only its
+chunker, and whether it has vectors at all. Each collection still has its own index and
+its own vector table: a search limited to a small collection does not have to step over
+the vectors of the others, and one collection is rebuilt or deleted without touching them.
+Until this is built, 0.7 chooses all of these per collection and fuses by rank alone.
+
 ### 3.2 Definition
 
 | Field | Meaning |
@@ -878,6 +890,9 @@ are done with a copy of the database (3.7), not with several indexes side by sid
 | `embed_model`, `embed_fingerprint`, `embed_dim` | the embedding model, its fingerprint and full model entry (14.3), and the vector dimension; all three `null` for a lexical-only index |
 | `normaliser`, `normaliser_version`, `lexicon` | the lexical normaliser and the exact lexicon version it uses (section 2) |
 | `lexical_backend` | `tsvector` or `pg_textsearch` (section 6), never `auto` |
+
+The chunker is the collection's choice. The other fields record the service's settings the
+index was built with, and say whether it is still up to date with them (3.3).
 
 A lexical-only index has chunks and lexical data but no vectors; the vector leg skips it,
 and a document in it is complete when it is `lexical` (10.3).
@@ -895,20 +910,31 @@ stored and remain per-request switches.
 ### 3.3 Creation and reporting
 
 - `POST /collections` creates the index in the same transaction, from the service
-  configuration (`index.defaults`: chunker and options, embedding model or `null`,
-  normaliser, a lexicon reference such as `physics@latest`, and the lexical backend).
-  With `embedding: null`, the default of the built-in configuration, it is lexical-only.
-  A collection that needs other settings is rebuilt with them (3.5) while it is empty,
-  which is immediate.
+  settings (`index.embedding`, `index.normaliser`, `index.lexicon`,
+  `index.lexical_backend`) and the default chunker (`index.defaults`). With
+  `embedding: null`, the default of the built-in configuration, every index is
+  lexical-only. A collection that needs another chunker or no vectors is rebuilt so (3.5)
+  while it is empty, which is immediate.
 - The server resolves the settings once and stores the result: the chunker options with
   defaults filled in and the `chunker_version` (12.2), the model's fingerprint and full
   entry (14.3), the exact lexicon version, and `auto` as the backend detected now (6.2).
   Later configuration changes never alter an existing index; only a rebuild does.
+- **Outdated indexes.** An index whose recorded model fingerprint, normaliser version,
+  lexicon version or lexical backend is not the service's is *outdated*: after a change of
+  the configuration, or from a version that allowed such differences. The service starts
+  and logs a warning with the collections; `GET /collections/{c}/index` lists the differing
+  fields in `outdated` (empty: up to date). A rebuild with an empty body brings it up to
+  date. Until then:
+  - with another fingerprint it is left out of the vector leg, as its vectors cannot be
+    compared with the query's (`vector_unavailable`);
+  - with another normaliser or lexicon it is searched with its own, so that it matches, and
+    a note says that its lexical scores are only roughly comparable;
+  - with another lexical backend it is left out of the lexical leg, with a note.
 - It refuses (422) an unknown chunker, model, normaliser or lexicon, invalid chunker
   options, a model whose input limit the chunks cannot fit (12.8), and a dimension above
   pgvector's HNSW limit for `index.vector_type` (3.6).
-- Collections of one service may have different settings. A search over several uses the
-  index of each; fusion works on ranks (13.6).
+- Collections of one service may have different chunkers. A search over several uses the
+  index of each and ranks their chunks together (13.6).
 - `GET /collections/{c}/index` (`read`) returns the settings, the document counts per
   state (10.3), the lexical statistics (6.5) and, for a worker, the stored model entry
   (10.4). Every search response and `/info` report the settings of the indexes that
@@ -935,20 +961,18 @@ depends on them. Body, all fields optional:
 {
   "chunker": "markdown",
   "chunker_options": {"max_chars": 3000},
-  "embedding": "qwen3-06b",            // a name from models.embedding, or null
-  "normaliser": "physics",
-  "lexicon": "physics@latest",         // name@version or name@latest, or null
-  "lexical_backend": "auto",           // auto, tsvector or pg_textsearch
+  "vectors": true,                     // false: lexical-only
   "fill": "server"                     // "server" (default) or "none"
 }
 ```
 
-- **Settings.** An omitted field keeps its stored value; `embedding` and `lexicon` given
-  as `null` become `null`. All of them are resolved again as in 3.3 against the current
-  code and configuration, except that an omitted lexicon keeps its exact version. An
-  empty body therefore brings an index up to date after a chunker upgrade or a changed
-  model entry. `chunker_options` replaces the whole set: options it does not name get the
-  chunker's defaults, as they all do when another chunker is named without options. When nothing differs, the call does nothing and returns
+- **Settings.** An omitted field keeps its stored value. The service settings are always
+  taken from the current configuration, and the chunker is resolved against the current
+  code. An empty body therefore brings an index up to date after a chunker upgrade or a
+  change of the service's model, normaliser, lexicon or backend. The fields `embedding`,
+  `normaliser`, `lexicon` and `lexical_backend` of earlier versions are refused (422) with
+  the name of the configuration key that replaces them. `chunker_options` replaces the
+  whole set: options it does not name get the chunker's defaults, as they all do when another chunker is named without options. When nothing differs, the call does nothing and returns
   `"changed": false`.
 - **Only what the change invalidates is removed**, in one transaction with the new
   settings, and the queue (10.3) fills in what is missing:
@@ -1027,12 +1051,17 @@ the database. The recipe is `docs/how-to/back-up-and-restore.md`; the rules are:
 **Comparing settings.** Restore a backup into a second database, run a second instance of
 the service on it, and rebuild its collections with the settings to test. The evaluation
 sends the same requests to both URLs and records both `/info` responses. The second
-instance can be small and is removed afterwards. For chunker and normaliser experiments a
-collection with a sample of the documents is often enough, and needs no second instance.
+instance can be small and is removed afterwards. For chunker experiments a
+collection with a sample of the documents is often enough, and needs no second instance;
+another model or normaliser always needs one.
 
-**Changing a large collection without a gap.** The same, followed by a switch:
+**Changing the model of the service.** All its collections are rebuilt, each with an empty
+`index:rebuild`. In place, a collection is found by keywords only until its vectors are
+there. With a large corpus this is better done on a copy, followed by a switch, which also
+serves to change one large collection without a gap:
 
-1. back up, restore into a second database, start a second instance on it, rebuild there;
+1. back up, restore into a second database, start a second instance on it with the new
+   configuration, rebuild there;
 2. run the ingestion chain against the copy: `diff` (10.5) finds the documents changed
    since the backup. Changes of grants, tokens and collections since then are not carried
    over and must be repeated;
@@ -1049,14 +1078,25 @@ collection with a sample of the documents is often enough, and needs no second i
   second instance while comparing, and degraded search during a rebuild in place.
 - No backup command in the service: `pg_dump` does it, and the service would need
   storage it does not have (decided 2026-12-23).
-- The settings belong to the index and not to the service, so collections with different
-  settings share one service.
+- **One embedding model per service (decided 2027-01-01).** Replaces settings that belonged
+  to each index, so that collections of different settings could share a service. That
+  forced the fusion of several collections by rank alone, where the best chunk of every
+  collection counts the same however badly it fits. No deployment used different models on
+  purpose. The normaliser, lexicon and lexical backend follow for the same reason. The
+  price: groups that need different models need two instances, and a change of the model
+  is a rebuild of everything.
+- One vector table per index stays: with one model, merging the best of each table gives
+  the order of a single table, and a filter on a small collection cannot starve the
+  HNSW scan.
 - Query expansion and reranking stay per-request switches outside the index.
 - Kept from 2026-12-02: chunk ids include the document id; filling with chunk batches
   needs `write`, changing the settings `admin`; the server fills from the stored
   documents unless `fill: "none"`; an index stores its resolved settings and never
   follows later configuration changes.
-- **Migration.** A new numbered file (9.4) drops `indexes.name`, `indexes.status` and
+- **Upgrade to service settings.** No schema change and no new vectors: an index whose
+  recorded settings equal the service's is up to date at once. The old keys under
+  `index.defaults` are refused at start-up with a message naming the new ones.
+- **Migration to one index.** A new numbered file (9.4) drops `indexes.name`, `indexes.status` and
   `collections.default_index_id` and makes `indexes.collection_id` unique. It stops with
   the names of the collections that have more than one index, instead of choosing one:
   the administrator deletes the extra ones with the old version first. Everything in a
@@ -1474,6 +1514,15 @@ approximate by design: BM25 is insensitive to small drift in `df`, `N` and `avgd
    the one that never goes negative. A lexeme missing from `lex_term_stats` (added since
    the last refresh) counts with `df = 1`.
 5. Order by score, return the top `n` for fusion.
+
+**Several collections (decided 2027-01-01, not built yet).** `N`, `df` and `avg_len` are
+those of all collections of the request together: the sums of `n_chunks` and of `df` per
+lexeme, and the mean length weighted by `n_chunks`, over their indexes. A rare word then
+weighs the same everywhere, and the scores can be put in one order. Only the collections
+searched count, so a score says nothing about one the caller cannot read; the same chunk
+may have another score in a search of another scope. A collection without statistics yet is
+scored with those of the others; only when none has any does the request fall back to
+`ts_rank_cd` (6.5), which uses no statistics and is comparable as it is.
 
 Phrases and exclusions in the lexical query are constraints on the candidate set, not
 part of the score; their syntax is in 13.3.
@@ -3306,7 +3355,7 @@ switchable per request so the evaluation can compare them (CLAUDE.md):
 1. **Scope** (13.2): the readable collections, each with its index, and the filters.
 2. **Query plan** (13.3): the original query plus expanded or agent-supplied `lex` and
    `vec` queries.
-3. **Legs** (13.4, 13.5): one ranked list per query, leg and index.
+3. **Legs** (13.4, 13.5): one ranked list per query and leg, over all collections.
 4. **Fusion** (13.6): Reciprocal Rank Fusion of all lists.
 5. **Hit expansion** (13.7): optional, by a package hook.
 6. **Rerank** (13.8): optional, of the fused top candidates.
@@ -3370,7 +3419,7 @@ The plan is the list of queries each leg runs. Every query carries a weight for 
   tsvector (2.4); it then requires all its tokens. An excluded phrase excludes the
   phrase, an excluded term any of its tokens. A query of stopwords only finds nothing.
 - **Vector queries** are embedded with the model's query prefix (CLAUDE.md "Task
-  prompts"), once per distinct embedding fingerprint among the indexes in scope. A
+  prompts"), once, with the service's embedding model (3.1). A
   `hyde` passage is a hypothetical document, so it takes the document prefix, with
   `none` for a `{title}` placeholder (14.3). Query
   embeddings are cached by fingerprint, prefix and text.
@@ -3404,7 +3453,7 @@ The plan is the list of queries each leg runs. Every query carries a weight for 
 
 ### 13.4 Lexical leg
 
-One ranked list per lexical query and index.
+One ranked list per lexical query, over all collections of the request (13.6).
 
 - `tsvector` storage: the candidate set and score of 6.4 for `bm25`, or `ts_rank_cd` over
   the same candidates, in one statement with the collection, version and filter
@@ -3419,14 +3468,14 @@ One ranked list per lexical query and index.
   530 ms, where the ranking itself takes the time. With a filter the plain join stays: it
   starts from the documents the filter leaves and took 2 to 63 ms, against 31 to 162 ms.
 - Each list holds the top `search.lex_k` chunks (default 50).
-- The lexical score is reported with the name of the ranker that produced it. Scores of
-  different indexes are not comparable and are never compared; fusion uses ranks only.
+- The lexical score is reported with the name of the ranker that produced it. All
+  collections of a request are ranked by the same ranker, with common statistics (6.4).
 - While an index has no BM25 statistics yet (6.5), a `bm25` request is ranked with
   `ts_rank_cd`, and the leg says so.
 
 ### 13.5 Vector leg
 
-One ranked list per vector query and index.
+One ranked list per vector query, over all collections of the request (13.6).
 
 - The query vector is compared with `<=>` (cosine distance) on the index's vector table
   (9.2), and the score reported is the similarity `1 − distance`.
@@ -3451,7 +3500,23 @@ One ranked list per vector query and index.
 
 ### 13.6 Fusion
 
-Reciprocal Rank Fusion over all lists of 13.4 and 13.5:
+**One list per query and leg (decided 2027-01-01, not built yet).** Each leg asks every
+collection for its top `lex_k` or `vec_k` chunks, in parallel, each in its own statement.
+The answers to one query are then merged into one list, ordered by score (the similarity,
+or the lexical score), ties by chunk id, and cut to `lex_k` or `vec_k`. The rank of a chunk
+is its rank in this common list. This is the list one search over all chunks would
+give, apart from the approximation of HNSW (13.5).
+
+Until this is built, every collection has its own list, and the best chunk of each gets the
+same score in the fusion.
+
+- A collection that fits the query better fills more of the result, up to all of it. A
+  client that wants hits of a certain collection searches it on its own.
+- A chunk of a lexical-only collection, or of one whose vectors are missing or outdated
+  (3.3), is in one of the two legs at most, and so ranks below a chunk found by both. The
+  response says which collections these are.
+
+Reciprocal Rank Fusion over the lists of 13.4 and 13.5:
 
 ```
 rrf(c) = Σ over lists l containing c   W_leg(l) · w_l / (k + rank_l(c))
@@ -3468,8 +3533,8 @@ rrf(c) = Σ over lists l containing c   W_leg(l) · w_l / (k + rank_l(c))
   arXiv:2606.10381, which found dense 0.9, lexical 0.1 best on its corpus; that corpus
   had no normaliser and 2,500-character chunks, so it says nothing about the default
   here.
-- Lists of different indexes and models fuse on ranks alone, so a search over
-  collections with different embedding models is well defined.
+- Lexical scores and similarities are never compared with each other; the two legs, and
+  different queries, fuse on ranks alone.
 - With `mode` `lex` or `vec`, only that leg's lists are fused, so the result still
   carries an `rrf` score and is ordered the same way as a hybrid result.
 - qmd adds a small bonus for top-ranked hits; here it is the option
@@ -3635,6 +3700,9 @@ Optional, with the backend from configuration (CLAUDE.md "No dedicated reranker"
 
 ### 13.11 Open points
 
+0. **Common ranking against rank fusion per collection.** To be measured in the evaluation
+   repository with the version before and the one after on copies of one database (3.7), for
+   questions whose answers are in one collection and in several.
 1. **Weights and sizes.** `k` 60, the original weight 2, `lex_k`, `vec_k` 50 and `fuse_k`
    30 follow qmd; the evaluation sets them, and the leg weights (default 1 and 1) and
    `protect_k` (default 0) with them. Whether protection still helps once rerank is on is
@@ -3974,14 +4042,14 @@ access:
     open: null                        # required when enabled: values that mean open, e.g. [cc0, cc-by]
     snippet_chars: 200
 
-index:
+index:                                # as decided 2027-01-01 (3.1); 0.7 has all under `defaults`
+  embedding: null                     # of all collections: a name from models.embedding, or null
+  normaliser: none                    # of all collections: or physics (2)
+  lexicon: null                       # of all collections: an exact version, e.g. physics@1
+  lexical_backend: auto               # of all collections: auto, tsvector or pg_textsearch (6.2)
   defaults:                           # for the index of a new collection (3.3)
     chunker: markdown
     chunker_options: {}               # section 12.4; empty means the chunker's defaults
-    embedding: null                   # a name from models.embedding; null: lexical only
-    normaliser: none                  # or physics (2)
-    lexicon: null                     # e.g. physics@latest
-    lexical_backend: auto             # auto, tsvector or pg_textsearch (6.2)
   vector_type: halfvec                # or vector (9.2)
   chars_per_token_min: 1.8            # for the model-limit check (12.8)
 

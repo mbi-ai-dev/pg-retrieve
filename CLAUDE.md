@@ -125,7 +125,9 @@ The core comes first: v1 needs it implemented before anything else can be tested
   Changing any of them is a rebuild in place, which redoes only what the change
   invalidates. The evaluation compares settings on a second instance over a restored
   `pg_dump` copy, which is also how a model changes without a gap and how to go back.
-  Spec: `docs/spec.md` section 3.
+  Embedding model, normaliser, lexicon and lexical backend are to be service-wide, so that
+  a search over several collections has one ranking; the chunker stays per collection
+  (decided 2027-01-01, not built yet). Spec: `docs/spec.md` section 3.
 - **Task prompts.** The client adds the per-model query and document prefixes itself
   (for example EmbeddingGemma's `task: search result | query: ...`). They are config per
   model family, not hard-coded. A document prefix may hold `{title}`, filled with the
@@ -321,6 +323,8 @@ Verified facts go to `docs/cern-infrastructure.md`; decisions go to `docs/spec.m
   `docs/cern-infrastructure.md`). Left: watch the next large load through the service, and
   then decide whether the default of `background.quiet_ms` becomes 200, which was as good
   for searches and faster for indexing.
+- **One embedding model per service, common ranking.** Decided 2027-01-01, to build (spec
+  3.1, 3.3, 6.4, 13.6). Then adapt the configuration of both deployment packages.
 - **One index per collection.** Built for v0.4.0 (spec section 3, migration `0002`). Left:
   before a database is upgraded, deleting its extra indexes with the old version. The backup
   recipe is written; try it once with a copy of a large collection.
