@@ -101,7 +101,7 @@ def test_model_references_are_checked() -> None:
     with pytest.raises(ValueError, match="unknown endpoint 'gw'"):
         Config.model_validate({"models": {"embedding": {"gemma": GEMMA}}})
     with pytest.raises(ValueError, match="unknown model 'nope'"):
-        Config.model_validate({"index": {"defaults": {"embedding": "nope"}}})
+        Config.model_validate({"index": {"embedding": "nope"}})
 
 
 def test_only_endpoint_models() -> None:
@@ -255,7 +255,7 @@ def test_example_file_is_valid() -> None:
         "CHAT_MODEL": "small-chat",
     }
     cfg = load_config(env)
-    assert cfg.index.defaults.embedding == "gemma"
+    assert cfg.index.embedding == "gemma"
     assert cfg.models.chat["small"].model == "small-chat"
     assert cfg.secret_names() == ["PGR_MODEL_API_KEY"]
 
@@ -281,3 +281,12 @@ def test_schema_option_refuses_reserved_names(
         main([command[0], "--schema", "pg_retrieve", *command[1:]])
     assert exc.value.code == 2
     assert "reserves the prefix pg_" in capsys.readouterr().err
+
+
+def test_settings_of_the_whole_service() -> None:
+    """Index settings that moved out of `index.defaults`, and the exact lexicon (3.1, 2.6)."""
+    with pytest.raises(ConfigError, match=r"index\.lexicon instead of index\.defaults\.lexicon"):
+        load_config({"PGR_INDEX__DEFAULTS__LEXICON": "physics@1"})
+    with pytest.raises(ConfigError, match="exact version"):
+        load_config({"PGR_INDEX__LEXICON": "physics@latest"})
+    assert load_config({"PGR_INDEX__LEXICON": "physics@12"}).index.lexicon == "physics@12"

@@ -8,6 +8,8 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 
+from pg_retrieve.config import SERVICE_SETTINGS, IndexConfig
+
 Cli = Callable[..., str]
 HOST = "http://testserver"
 API = f"{HOST}/v1"
@@ -30,8 +32,21 @@ def make_collection(client: TestClient, root: str, name: str) -> None:
     assert r.status_code == 201, r.text
 
 
+def configure(client: TestClient, **index: Any) -> None:
+    """Change the `index` section of the running service, as a restart would (3.1)."""
+    svc = client.app.state.service  # type: ignore[attr-defined]
+    changed = IndexConfig.model_validate({**svc.config.index.model_dump(), **index})
+    svc.config = svc.config.model_copy(update={"index": changed})
+
+
 def rebuild(client: TestClient, root: str, name: str, **settings: Any) -> dict[str, Any]:
-    """Change the settings of the collection's index (3.5)."""
+    """Change the settings of the collection's index (3.5); those of the service, such as
+    `embedding`, by its configuration first."""
+    service = {k: settings.pop(k) for k in SERVICE_SETTINGS if k in settings}
+    if service:
+        configure(client, **service)
+        if service.get("embedding"):
+            settings["vectors"] = True
     r = client.post(f"/collections/{name}/index:rebuild", json=settings, headers=h(root))
     assert r.status_code == 200, r.text
     out: dict[str, Any] = r.json()

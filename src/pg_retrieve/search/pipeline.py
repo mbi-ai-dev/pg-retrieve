@@ -27,7 +27,8 @@ from pg_retrieve.chat import Chat
 from pg_retrieve.config import Config, Prompt
 from pg_retrieve.embedding import Embedder
 from pg_retrieve.embedding.errors import EmbeddingError
-from pg_retrieve.indexes.store import Index, normaliser_for
+from pg_retrieve.indexes import stats
+from pg_retrieve.indexes.store import Index, lexical_backend, normaliser_for, outdated
 from pg_retrieve.normalising import Normaliser
 from pg_retrieve.plain import Body
 from pg_retrieve.search import fusion, legs, lexquery
@@ -158,7 +159,7 @@ _Job = Callable[[AsyncConnection[Any]], Awaitable[legs.LegResult]]
 
 @dataclass
 class _VecState:
-    vectors: dict[str, dict[Planned, list[float]]]  # fingerprint -> query -> vector
+    vectors: dict[Planned, list[float]]
     unavailable: dict[str, str]  # collection -> reason
 
 
@@ -196,9 +197,11 @@ async def _search(ctx: Context, who: Caller, req: SearchRequest) -> dict[str, An
     async with ctx.pool.connection() as conn:
         sc = await scope_mod.resolve(conn, who, req.collections, req.filters)
         _check_fields(req.fields, sc.targets)
-        norms: dict[str, Normaliser] = {}
+        norms: dict[_Norm, Normaliser] = {}
         if req.mode != "vec" and (req.query or req.lex):  # else no lexical query runs
-            norms = {t.collection: await normaliser_for(conn, t.index) for t in sc.targets}
+            for t in sc.targets:
+                if _norm(t.index) not in norms:
+                    norms[_norm(t.index)] = await normaliser_for(conn, t.index)
     lap("scope")
     with ctx.tracer.start_as_current_span("search.expand") as span:
         exp_status, exp_prompt, expansion = await _expand(ctx, req, sc.targets)
@@ -214,37 +217,36 @@ async def _search(ctx: Context, who: Caller, req: SearchRequest) -> dict[str, An
     vs = await _embed(ctx, sc.targets, vec_q)
     lap("embed")
 
+    lex = await _lexical(ctx, sc.targets, norms, lex_q, ranker)
+    notes = list(lex.notes)
     jobs: list[tuple[fusion.Leg, Planned, Target, _Job]] = []
-    for t in sc.targets:
-        if lex_q:
-            for q in lex_q:
-                lq = lexquery.build(norms[t.collection], q.text)
-                jobs.append(("lex", q, t, _lex_job(config, t.index, lq, sc.filter, ranker)))
-        fp = t.index.fingerprint
-        if vec_q and t.collection not in vs.unavailable and fp is not None:
-            for q in vec_q:
-                qv = vs.vectors[fp][q]
-                jobs.append(("vec", q, t, _vec_job(config, t.index, qv, sc.filter)))
+    for q in lex_q:
+        for t in lex.targets:
+            key = (_norm(t.index), q.text)
+            job = _lex_job(config, t.index, lex.queries[key], sc.filter, lex.terms.get(key))
+            jobs.append(("lex", q, t, job))
+    for q in vec_q:
+        for t in sc.targets:
+            if t.collection not in vs.unavailable:
+                jobs.append(("vec", q, t, _vec_job(config, t.index, vs.vectors[q], sc.filter)))
     results = await _run(ctx, jobs)
     lap("legs")
 
-    lists: list[RankedList] = []
-    originals: list[RankedList] = []
+    # one list per query and leg, over all collections (13.6)
+    answers: dict[tuple[fusion.Leg, Planned], list[tuple[str, list[legs.Hit]]]] = {}
     cut_short: list[dict[str, str]] = []
-    notes: list[str] = []
-    rankers: dict[str, str] = {}  # collection -> the ranker its lexical lists used (6.5)
-    stats_at: dict[str, str] = {}
     for (leg, q, t, _), res in zip(jobs, results, strict=True):
-        lists.append(RankedList(leg, q.text, t.collection, q.weight, res.hits))
-        if q.source == "original":
-            originals.append(lists[-1])
-        if leg == "lex" and res.ranker:
-            rankers[t.collection] = res.ranker
-        if res.stats_at is not None:
-            stats_at[t.collection] = res.stats_at.isoformat()
+        answers.setdefault((leg, q), []).append((t.collection, res.hits))
         if res.cut_short:
             cut_short.append({"collection": t.collection, "query": q.text})
         notes += [n for n in res.notes if n not in notes]
+    lists: list[RankedList] = []
+    originals: list[RankedList] = []
+    for (leg, q), got in answers.items():
+        size = cfg.lex_k if leg == "lex" else cfg.vec_k
+        lists.append(RankedList(leg, q.text, q.weight, fusion.merge(got, size)))
+        if q.source == "original":
+            originals.append(lists[-1])
     if not lists and vs.unavailable:
         raise SearchError(503, "model_unavailable", "no list could run", problems=vs.unavailable)
     max_per_doc = req.max_per_doc or cfg.max_per_doc
@@ -298,10 +300,14 @@ async def _search(ctx: Context, who: Caller, req: SearchRequest) -> dict[str, An
     def released(collection: str, fields: Mapping[str, Any] | None) -> access.Release:
         return access.release(restricted, who, roles[collection], fields)
 
-    hits = _hits(rows, final, scored, req, rankers, lex_q, cfg.snippet_chars, released)
+    hits = _hits(rows, final, scored, req, lex.ranker, lex_q, cfg.snippet_chars, released)
     lap("results")
     timings["total"] = round(sum(timings.values()), 1)
 
+    lex_status: Status = "off"
+    if lex_q and sc.targets:
+        ran = len(lex.targets)
+        lex_status = "ok" if ran == len(sc.targets) else ("partial" if ran else "failed")
     vec_status: Status = "off"
     if vec_q and sc.targets:
         ran = len(sc.targets) - len(vs.unavailable)
@@ -310,11 +316,11 @@ async def _search(ctx: Context, who: Caller, req: SearchRequest) -> dict[str, An
         "hits": hits,
         "indexes": {t.collection: t.index.versions() for t in sc.targets},
         "queries": {"lex": [q.out() for q in lex_q], "vec": [q.out() for q in vec_q]},
-        "legs": {"lex": "ok" if lex_q and sc.targets else "off", "vec": vec_status},
+        "legs": {"lex": lex_status, "vec": vec_status},
         "vector_unavailable": vs.unavailable,
         "cut_short": cut_short,
         "lex_ranker": ranker if lex_q else None,
-        "lex_stats_at": stats_at,
+        "lex_stats_at": lex.stats_at,
         "leg_weights": weights,
         "protect": protect,
         "expansion_prompt": exp_prompt,
@@ -437,63 +443,134 @@ def _check_fields(names: list[str], targets: list[Target]) -> None:
 
 
 async def _embed(ctx: Context, targets: list[Target], queries: list[Planned]) -> _VecState:
-    """The query vectors per fingerprint; collections whose model cannot embed are noted."""
+    """The query vectors of the service's model, and the collections they do not fit."""
     state = _VecState({}, {})
     if not queries:
         return state
+    embedder = ctx.embedders.get(ctx.config.index.embedding or "")
+    for t in targets:
+        reason = _no_vectors(ctx, t.index, embedder)
+        if reason is not None:
+            state.unavailable[t.collection] = reason
+    if embedder is None or len(state.unavailable) == len(targets):
+        return state
     cfg = ctx.config.search.embed
     second = None if cfg.second_try_ms is None else cfg.second_try_ms / 1000
-    models: dict[str, Embedder] = {}
-    for t in targets:
-        reason, embedder = _model(ctx, t.index)
-        if embedder is None:
-            state.unavailable[t.collection] = reason
-        else:
-            models[embedder.fingerprint] = embedder
-
-    async def one(fp: str, e: Embedder) -> tuple[str, dict[Planned, list[float]] | str]:
-        try:
-            async with asyncio.timeout(cfg.timeout_ms / 1000):
-                got = await asyncio.gather(
-                    *(
-                        ctx.vectors.get(e, q.text, passage=q.source == "hyde", second_try_s=second)
-                        for q in queries
+    try:
+        async with asyncio.timeout(cfg.timeout_ms / 1000):
+            got = await asyncio.gather(
+                *(
+                    ctx.vectors.get(
+                        embedder, q.text, passage=q.source == "hyde", second_try_s=second
                     )
+                    for q in queries
                 )
-        except TimeoutError:
-            return fp, "embedding failed: timed out"
-        except EmbeddingError as exc:
-            return fp, f"embedding failed: {exc}"
-        return fp, dict(zip(queries, got, strict=True))
-
-    for fp, got in await asyncio.gather(*(one(fp, e) for fp, e in models.items())):
-        if isinstance(got, str):
-            for t in targets:
-                if t.index.fingerprint == fp:
-                    state.unavailable[t.collection] = got
-        else:
-            state.vectors[fp] = got
+            )
+    except (TimeoutError, EmbeddingError) as exc:
+        failed = "timed out" if isinstance(exc, TimeoutError) else str(exc)
+        for t in targets:
+            state.unavailable.setdefault(t.collection, f"embedding failed: {failed}")
+        return state
+    state.vectors = dict(zip(queries, got, strict=True))
     return state
 
 
-def _model(ctx: Context, index: Index) -> tuple[str, Embedder | None]:
-    if index.embed_model is None or index.fingerprint is None:
-        return "the index has no embedding", None
-    e = ctx.embedders.get(index.embed_model)
-    if e is None or not e.available:
-        return f"model {index.embed_model} is not available", None
-    if e.fingerprint != index.fingerprint:
-        return f"model {index.embed_model} no longer has the index's fingerprint", None
-    return "", e
+def _no_vectors(ctx: Context, index: Index, embedder: Embedder | None) -> str | None:
+    """Why the vector leg leaves the index out, or None (3.3)."""
+    if index.embed_model is None:
+        return "the index has no embedding"
+    name = ctx.config.index.embedding
+    if name is None:
+        return "the service has no embedding model"
+    if "embedding" in outdated(index, ctx.config):
+        return "the index is outdated: its vectors are of another model; rebuild it"
+    if embedder is None or not embedder.available:
+        return f"model {name} is not available"
+    if embedder.fingerprint != index.fingerprint:
+        return f"model {name} does not have the index's fingerprint"
+    return None
+
+
+_Norm = tuple[str, int | None]
+
+
+def _norm(index: Index) -> _Norm:
+    """What decides an index's lexical queries: the same for all that are up to date."""
+    return index.normaliser, index.lexicon_id
+
+
+@dataclass
+class _Lexical:
+    """What the lexical leg of a request runs with, the same for all collections (6.4)."""
+
+    ranker: str
+    targets: list[Target]
+    queries: dict[tuple[_Norm, str], lexquery.LexQuery] = field(default_factory=dict)
+    terms: dict[tuple[_Norm, str], stats.Terms] = field(default_factory=dict)  # bm25 only
+    stats_at: dict[str, str] = field(default_factory=dict)
+    notes: list[str] = field(default_factory=list)
+
+
+async def _lexical(
+    ctx: Context,
+    targets: list[Target],
+    norms: Mapping[_Norm, Normaliser],
+    queries: list[Planned],
+    ranker: str,
+) -> _Lexical:
+    config = ctx.config
+    backend = lexical_backend(config)
+    out = _Lexical(ranker, [t for t in targets if t.index.lexical_backend == backend])
+    if not queries or not targets:
+        return out
+    left = [t.collection for t in targets if t.index.lexical_backend != backend]
+    if left:
+        out.notes.append(f"outdated index, no lexical hits until it is rebuilt: {', '.join(left)}")
+    others = [
+        t.collection
+        for t in out.targets
+        if not {"normaliser", "lexicon"}.isdisjoint(outdated(t.index, config))
+    ]
+    if others and len(targets) > 1:
+        out.notes.append(
+            "outdated index, its lexical scores are only roughly comparable with the others:"
+            f" {', '.join(others)}"
+        )
+    for t in out.targets:
+        for q in queries:
+            key = (_norm(t.index), q.text)
+            if key not in out.queries:
+                out.queries[key] = lexquery.build(norms[key[0]], q.text)
+    if ranker != "bm25" or not out.targets:
+        return out
+    async with ctx.pool.connection() as conn:
+        known = await stats.of_indexes(conn, [t.index.id for t in out.targets])
+        if not known:  # not yet (6.5): ts_rank_cd stands in, and says so
+            out.ranker = "ts_rank_cd"
+            out.notes.append("bm25 statistics are not available yet; ranked with ts_rank_cd")
+            return out
+        for key, lq in out.queries.items():
+            out.terms[key] = await stats.terms(conn, known, lq.lexemes)
+    without = []
+    for t in out.targets:
+        if t.index.id in known:
+            out.stats_at[t.collection] = known[t.index.id].refreshed_at.isoformat()
+        else:
+            without.append(t.collection)
+    if without:
+        out.notes.append(
+            f"no bm25 statistics yet, scored with those of the others: {', '.join(without)}"
+        )
+    return out
 
 
 def _lex_job(
-    config: Config, index: Index, q: lexquery.LexQuery, predicate: Any, ranker: str
+    config: Config, index: Index, q: lexquery.LexQuery, predicate: Any, bm25: stats.Terms | None
 ) -> _Job:
     k = config.search.lex_k
 
     async def run(c: AsyncConnection[Any]) -> legs.LegResult:
-        return await legs.lexical(c, config, index, q, predicate, k, ranker)
+        return await legs.lexical(c, config, index, q, predicate, k, bm25)
 
     return run
 
@@ -532,8 +609,6 @@ async def _run(
                     span.set_attribute("error.type", "statement_timeout")
                     return None
             span.set_attribute("pg_retrieve.candidates.out", len(res.hits))
-            if res.ranker:
-                span.set_attribute("pg_retrieve.lex_ranker", res.ranker)
             if leg == "vec":
                 span.set_attribute("pg_retrieve.vec.exact", res.exact)
                 span.set_attribute("pg_retrieve.vec.cut_short", res.cut_short)
@@ -570,7 +645,7 @@ def _hits(
     final: list[Fused],
     scored: dict[int, tuple[float | None, float]],
     req: SearchRequest,
-    rankers: dict[str, str],
+    ranker: str,
     lex_q: list[Planned],
     width: int,
     released: Callable[[str, Mapping[str, Any] | None], access.Release],
@@ -599,7 +674,7 @@ def _hits(
         hit.update(rel.marks)
         hit["scores"] = {
             "lex": f.lex,
-            "lex_ranker": rankers.get(f.collection) if f.lex is not None else None,
+            "lex_ranker": ranker if f.lex is not None else None,
             "vector": f.vector,
             "rrf": f.rrf,
             "rerank": scored[f.row_id][0],
@@ -609,10 +684,8 @@ def _hits(
             hit["scores"]["protected"] = True
         if req.explain:
             hit["ranks"] = [
-                {"leg": x.leg, "query": x.query, "collection": x.collection, "rank": x.rank,
-                 "score": x.score}
-                for x in f.ranks
-            ]  # fmt: skip
+                {"leg": x.leg, "query": x.query, "rank": x.rank, "score": x.score} for x in f.ranks
+            ]
         if req.fields:
             fields: dict[str, Any] = r[13] or {}
             hit["fields"] = {n: r[14] if n == "source" else fields.get(n) for n in req.fields}

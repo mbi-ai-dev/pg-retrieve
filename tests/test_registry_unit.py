@@ -27,7 +27,7 @@ def test_lexicon_shape() -> None:
 
 def test_lexicon_regexes() -> None:
     assert validate_lexicon(LEXICON, service=False) == [
-        "aliases.sqrtsx: regexes only in service lexicons"
+        "aliases.sqrtsx: regexes only from service administrators"
     ]
     bad = {"aliases": {"x": ["/(unclosed/"]}}
     assert "does not compile" in validate_lexicon(bad, service=True)[0]

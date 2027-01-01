@@ -16,9 +16,7 @@ VERSION = "2025-06-18"
 HEADERS = {"accept": "application/json, text/event-stream", "mcp-protocol-version": VERSION}
 BASE: dict[str, Any] = {
     "models": {"endpoints": {"gw": {"base_url": "http://unused"}}, "embedding": {"bow": MODEL}},
-    "index": {
-        "defaults": {"embedding": "bow", "normaliser": "physics", "lexicon": "physics@latest"}
-    },
+    "index": {"embedding": "bow", "normaliser": "physics", "lexicon": "physics@1"},
     "mcp": {"instructions": "Collections hold DELPHI notes."},
 }
 

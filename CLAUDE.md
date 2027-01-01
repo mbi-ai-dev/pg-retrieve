@@ -125,9 +125,9 @@ The core comes first: v1 needs it implemented before anything else can be tested
   Changing any of them is a rebuild in place, which redoes only what the change
   invalidates. The evaluation compares settings on a second instance over a restored
   `pg_dump` copy, which is also how a model changes without a gap and how to go back.
-  Embedding model, normaliser, lexicon and lexical backend are to be service-wide, so that
+  Embedding model, normaliser, lexicon and lexical backend are service-wide, so that
   a search over several collections has one ranking; the chunker stays per collection
-  (decided 2027-01-01, not built yet). Spec: `docs/spec.md` section 3.
+  (decided 2027-01-01, built for v0.8.0). Spec: `docs/spec.md` section 3.
 - **Task prompts.** The client adds the per-model query and document prefixes itself
   (for example EmbeddingGemma's `task: search result | query: ...`). They are config per
   model family, not hard-coded. A document prefix may hold `{title}`, filled with the
@@ -172,8 +172,8 @@ The core comes first: v1 needs it implemented before anything else can be tested
    apply a normaliser plugin to documents and queries, so physics symbol spellings
    (`αs`, `alpha_s`, `e+e-`) map to one token as qmd's `searchnorm` does. Built-ins are
    `none` and `physics`; `physics` is a port of the sibling repo's normaliser with its
-   vocabulary in a lexicon: versioned JSON uploaded through the API per collection or
-   service-wide, so other domains change data, not code or deployment. An index pins the
+   vocabulary in a lexicon: versioned JSON uploaded through the API for the whole
+   service, so other domains change data, not code or deployment. An index pins the
    normaliser and the exact lexicon version; a change means a rebuild of
    only the lexical data. Spec: `docs/spec.md` section 2.
 3. **Vector leg.** pgvector with an HNSW index, using cosine distance.
@@ -323,8 +323,9 @@ Verified facts go to `docs/cern-infrastructure.md`; decisions go to `docs/spec.m
   `docs/cern-infrastructure.md`). Left: watch the next large load through the service, and
   then decide whether the default of `background.quiet_ms` becomes 200, which was as good
   for searches and faster for indexing.
-- **One embedding model per service, common ranking.** Decided 2027-01-01, to build (spec
-  3.1, 3.3, 6.4, 13.6). Then adapt the configuration of both deployment packages.
+- **One embedding model per service, common ranking.** Built for v0.8.0 (spec 3.1, 3.3,
+  6.4, 13.6). Left: release it, and with the release move `index.defaults.*` to `index.*` in
+  the configuration of both deployment packages; the old keys stop the service at start-up.
 - **One index per collection.** Built for v0.4.0 (spec section 3, migration `0002`). Left:
   before a database is upgraded, deleting its extra indexes with the old version. The backup
   recipe is written; try it once with a copy of a large collection.

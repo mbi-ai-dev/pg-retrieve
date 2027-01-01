@@ -91,8 +91,8 @@ def _regex_problem(where: str, pattern: str) -> str | None:
 
 
 def validate_lexicon(body: dict[str, Any], service: bool) -> list[str]:
-    """The shape of 2.3, and tables the normaliser can work with; regexes only in service
-    lexicons."""
+    """The shape of 2.3, and tables the normaliser can work with; regexes only with `service`,
+    from a service administrator."""
     known = {"version", "particles", "aliases", *_STR_LISTS, *_STR_MAPS}
     problems = [f"unknown section {k!r}" for k in body if k not in known]
     if "version" in body and not isinstance(body["version"], str):
@@ -126,7 +126,7 @@ def validate_lexicon(body: dict[str, Any], service: bool) -> list[str]:
                 problems.append(f"aliases.{token}: a phrase is empty")
             elif len(p) > 2 and p.startswith("/") and p.endswith("/"):
                 if not service:
-                    problems.append(f"aliases.{token}: regexes only in service lexicons")
+                    problems.append(f"aliases.{token}: regexes only from service administrators")
                 elif (msg := _regex_problem(f"aliases.{token}", p[1:-1])) is not None:
                     problems.append(msg)
     return problems

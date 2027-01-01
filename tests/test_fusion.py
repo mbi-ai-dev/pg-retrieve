@@ -6,7 +6,7 @@ import pytest
 
 from pg_retrieve.access import cut_snippet
 from pg_retrieve.config import Config
-from pg_retrieve.search.fusion import RankedList, cut, fuse
+from pg_retrieve.search.fusion import RankedList, cut, fuse, merge
 from pg_retrieve.search.legs import Hit
 from pg_retrieve.search.pipeline import SearchError, SearchRequest, plan
 
@@ -17,8 +17,8 @@ def hits(*ids: str, doc: int = 1) -> list[Hit]:
 
 def test_rrf_sums_weighted_reciprocal_ranks() -> None:
     lists = [
-        RankedList("lex", "q", "a", 2.0, hits("c1", "c2")),
-        RankedList("vec", "q", "a", 1.0, hits("c2", "c3")),
+        RankedList("lex", "q", 2.0, hits("c1", "c2")),
+        RankedList("vec", "q", 1.0, hits("c2", "c3")),
     ]
     out = {f.chunk_id: f for f in fuse(lists, k=60)}
     assert out["c1"].rrf == pytest.approx(2 / 61)
@@ -33,26 +33,38 @@ def test_rrf_sums_weighted_reciprocal_ranks() -> None:
 def test_ties_go_to_the_best_rank_then_the_chunk_id() -> None:
     # c5 and c9 tie on rrf and on best rank; c3 and c7 tie on both too
     lists = [
-        RankedList("lex", "q", "a", 1.0, hits("c9", "c5")),
-        RankedList("vec", "q", "a", 1.0, hits("c5", "c9")),
-        RankedList("lex", "r", "a", 1.0, [Hit(7, "c7", 1, 1.0, 1)]),
-        RankedList("lex", "s", "a", 1.0, [Hit(3, "c3", 1, 1.0, 1)]),
+        RankedList("lex", "q", 1.0, hits("c9", "c5")),
+        RankedList("vec", "q", 1.0, hits("c5", "c9")),
+        RankedList("lex", "r", 1.0, [Hit(7, "c7", 1, 1.0, 1)]),
+        RankedList("lex", "s", 1.0, [Hit(3, "c3", 1, 1.0, 1)]),
     ]
     assert [f.chunk_id for f in fuse(lists, k=60)] == ["c5", "c9", "c3", "c7"]
 
 
 def test_top_bonus() -> None:
-    lists = [RankedList("lex", "q", "a", 1.0, hits("c1", "c2", "c3", "c4"))]
+    lists = [RankedList("lex", "q", 1.0, hits("c1", "c2", "c3", "c4"))]
     out = {f.chunk_id: f.rrf for f in fuse(lists, k=60, top_bonus=0.05)}
     assert out["c1"] == pytest.approx(1 / 61 + 0.05)
     assert out["c3"] == pytest.approx(1 / 63 + 0.02)
     assert out["c4"] == pytest.approx(1 / 64)
 
 
+def test_merge_ranks_the_answers_of_collections_together() -> None:
+    a = [Hit(1, "c1", 1, 0.9, 1), Hit(2, "c2", 1, 0.5, 2)]
+    b = [Hit(3, "c3", 2, 0.7, 1), Hit(4, "c0", 2, 0.5, 2), Hit(5, "c5", 2, 0.1, 3)]
+    got = merge([("a", a), ("b", b)], k=4)
+    assert [(x.chunk_id, x.collection, x.rank) for x in got] == [
+        ("c1", "a", 1), ("c3", "b", 2), ("c0", "b", 3), ("c2", "a", 4),
+    ]  # fmt: skip
+    (best, *_) = fuse([RankedList("vec", "q", 1.0, got)], k=60)
+    assert best.collection == "a"
+    assert best.rrf == pytest.approx(1 / 61)
+
+
 def test_cut_limits_each_document() -> None:
     a = hits("c1", "c2", "c3", doc=1)
     b = [Hit(4, "c4", 2, 0.1, 4), Hit(5, "c5", 2, 0.1, 5)]
-    fused = fuse([RankedList("lex", "q", "x", 1.0, a + b)], k=60)
+    fused = fuse([RankedList("lex", "q", 1.0, a + b)], k=60)
     assert [f.chunk_id for f in cut(fused, max_per_doc=2, n=3)] == ["c1", "c2", "c4"]
     assert [f.chunk_id for f in cut(fused, max_per_doc=1, n=10)] == ["c1", "c4"]
 

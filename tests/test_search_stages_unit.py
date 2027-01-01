@@ -240,8 +240,8 @@ def hits(*ids: int, doc: int | None = None) -> list[Hit]:
 
 def test_leg_weights() -> None:
     lists = [
-        fusion.RankedList("lex", "q", "c", 1.0, hits(1, 2)),
-        fusion.RankedList("vec", "q", "c", 1.0, hits(2, 1)),
+        fusion.RankedList("lex", "q", 1.0, hits(1, 2)),
+        fusion.RankedList("vec", "q", 1.0, hits(2, 1)),
     ]
     plain = fusion.fuse(lists, 60)
     assert plain[0].rrf == pytest.approx(plain[1].rrf)
@@ -251,11 +251,11 @@ def test_leg_weights() -> None:
 
 
 def test_cut_with_protected_first() -> None:
-    fused = fusion.fuse([fusion.RankedList("lex", "q", "c", 1.0, hits(1, 2, 3, 4, 5))], 60)
+    fused = fusion.fuse([fusion.RankedList("lex", "q", 1.0, hits(1, 2, 3, 4, 5))], 60)
     by_id = {f.row_id: f for f in fused}
     got = fusion.cut(fused, 3, 3, [by_id[4], by_id[2]])
     assert [f.row_id for f in got] == [4, 2, 1]
-    same_doc = fusion.fuse([fusion.RankedList("lex", "q", "c", 1.0, hits(1, 2, 3, doc=7))], 60)
+    same_doc = fusion.fuse([fusion.RankedList("lex", "q", 1.0, hits(1, 2, 3, doc=7))], 60)
     got = fusion.cut(same_doc, 2, 3, [same_doc[2]])
     assert [f.row_id for f in got] == [3, 1]  # the protected chunk counts for its document
 

@@ -1,7 +1,9 @@
 """The index of a collection: its settings, creation and reporting (docs/spec.md 3).
 
-An index stores its settings resolved, at creation or by a rebuild (3.3, `rebuild.py`):
-later configuration changes never alter it.
+A collection chooses its chunker and whether it has vectors; the model, normaliser, lexicon
+and lexical backend are the service's (3.1). An index stores all of them resolved, at
+creation or by a rebuild (3.3, `rebuild.py`): later configuration changes never alter it,
+they make it outdated.
 """
 
 from __future__ import annotations
@@ -27,7 +29,8 @@ HNSW_MAX_DIM = {"vector": 2000, "halfvec": 4000}
 CONTEXT_TOKENS = 32
 """Tokens set aside for the context line of 12.8 in the model-limit check."""
 
-FIELDS = ("chunker", "chunker_options", "embedding", "normaliser", "lexicon", "lexical_backend")
+FIELDS = ("chunker", "chunker_options", "vectors")
+"""What a collection chooses; the other settings are the service's."""
 
 
 class IndexingError(Exception):
@@ -58,6 +61,7 @@ class Index:
     lexical_backend: str
     created_at: datetime
     revision: int  # counts rebuilds: work begun under another one is discarded (3.5)
+    own_lexicon: bool = False  # of the collection, from a version that had such lexicons
 
     @property
     def fingerprint(self) -> str | None:
@@ -123,7 +127,8 @@ def vector_table(index_id: int) -> sql.Identifier:
 _SELECT = (
     "SELECT i.id, i.collection_id, i.chunker, i.chunker_version, i.chunker_options,"
     " i.embed_model, i.embed_fingerprint, i.embed_dim, i.normaliser, i.normaliser_version,"
-    " i.lexicon_id, l.name || '@' || l.version, i.lexical_backend, i.created_at, i.revision"
+    " i.lexicon_id, l.name || '@' || l.version, i.lexical_backend, i.created_at, i.revision,"
+    " l.collection_id IS NOT NULL"
     " FROM indexes i LEFT JOIN lexicons l ON l.id = i.lexicon_id"
 )
 
@@ -145,6 +150,7 @@ def _index(row: Any) -> Index:
         lexical_backend=row[12],
         created_at=row[13],
         revision=int(row[14]),
+        own_lexicon=bool(row[15]),
     )
 
 
@@ -202,17 +208,10 @@ class Resolved:
     lexical_backend: str
 
 
-async def resolve(
-    conn: AsyncConnection[Any],
-    config: Config,
-    collection_id: int,
-    s: dict[str, Any],
-    lexicon_id: int | None = None,
-) -> Resolved:
-    """The settings `s` (every name of `FIELDS`) checked and resolved (3.3).
-
-    `lexicon_id` is an exact version to keep, used instead of `s["lexicon"]`.
-    """
+async def resolve(conn: AsyncConnection[Any], config: Config, s: dict[str, Any]) -> Resolved:
+    """A collection's settings `s` (every name of `FIELDS`) with the service's, checked
+    and resolved (3.3)."""
+    service = config.index
     problems: list[str] = []
     options: dict[str, Any] = {}
     version = ""
@@ -225,10 +224,13 @@ async def resolve(
 
     embed: dict[str, Any] | None = None
     dim: int | None = None
-    if s["embedding"] is not None:
-        model = config.models.embedding.get(s["embedding"])
+    name = service.embedding if s["vectors"] else None
+    if s["vectors"] and name is None:
+        problems.append("vectors: the service has no embedding model (index.embedding)")
+    if name is not None:
+        model = config.models.embedding.get(name)
         if model is None:
-            problems.append(f"embedding: unknown model {s['embedding']!r}")
+            problems.append(f"index.embedding: unknown model {name!r}")
         else:
             dim = model.dimension
             entry = model.model_dump(mode="json")
@@ -236,40 +238,36 @@ async def resolve(
             vtype = config.index.vector_type
             if dim > HNSW_MAX_DIM[vtype]:
                 problems.append(
-                    f"embedding: {dim} dimensions exceed the HNSW limit of"
+                    f"index.embedding: {dim} dimensions exceed the HNSW limit of"
                     f" {HNSW_MAX_DIM[vtype]} for {vtype}"
                 )
             need = _input_tokens(config, options, model.document_prefix)
             if need is not None and need > model.max_input_tokens:
                 problems.append(
-                    f"embedding: chunks of up to {options['max_chars']} characters need"
+                    f"index.embedding: chunks of up to {options['max_chars']} characters need"
                     f" about {need} tokens, over the model's {model.max_input_tokens}"
                 )
 
     normaliser_version = ""
+    lexicon_id: int | None = None
     lexicon_body: dict[str, Any] | None = None
     lexicon_ok = True
-    if lexicon_id is not None:
-        kept = await registry.by_id(conn, "lexicons", lexicon_id)
-        lexicon_body = kept.body if kept else None
-    elif s["lexicon"] is not None:
+    if service.lexicon is not None:
         try:
-            entry_l = await registry.resolve(conn, "lexicons", collection_id, s["lexicon"])
+            entry_l = await registry.resolve(conn, "lexicons", None, service.lexicon)
             lexicon_id, lexicon_body = entry_l.id, entry_l.body
         except registry.RegistryError as exc:
-            problems.append(f"lexicon: {exc.message}")
+            problems.append(f"index.lexicon: {exc.message}")
             lexicon_ok = False
     if lexicon_ok:  # otherwise the lexicon problem is the one to report
         try:
-            normaliser_version = normalising.build(s["normaliser"], lexicon_body).version
+            normaliser_version = normalising.build(service.normaliser, lexicon_body).version
         except NormaliserError as exc:
-            problems.append(f"normaliser: {exc}")
+            problems.append(f"index.normaliser: {exc}")
 
-    backend = s["lexical_backend"]
-    if backend == "auto":
-        backend = "tsvector"  # pg_textsearch is not built yet (6.2)
-    elif backend != "tsvector":
-        problems.append(f"lexical_backend: {backend} is not available (built: tsvector)")
+    backend = lexical_backend(config)
+    if backend != "tsvector":
+        problems.append(f"index.lexical_backend: {backend} is not available (built: tsvector)")
 
     if problems:
         raise IndexingError(422, "invalid_index", "the index was rejected", problems=problems)
@@ -277,14 +275,74 @@ async def resolve(
         s["chunker"],
         options,
         version,
-        s["embedding"],
+        name,
         embed,
         dim,
-        s["normaliser"],
+        service.normaliser,
         normaliser_version,
         lexicon_id,
         backend,
     )
+
+
+def lexical_backend(config: Config) -> str:
+    """The service's backend; `auto` is tsvector, as pg_textsearch is not built yet (6.2)."""
+    backend = config.index.lexical_backend
+    return "tsvector" if backend == "auto" else backend
+
+
+def _new(config: Config) -> dict[str, Any]:
+    d = config.index.defaults
+    return {
+        "chunker": d.chunker,
+        "chunker_options": d.chunker_options,
+        "vectors": config.index.embedding is not None,
+    }
+
+
+async def check_settings(conn: AsyncConnection[Any], config: Config) -> None:
+    """Raises `IndexingError` when no collection could be created with the configuration."""
+    await resolve(conn, config, _new(config))
+
+
+def outdated(index: Index, config: Config) -> list[str]:
+    """The service settings the index was not built with (3.3). A collection without
+    vectors chose so and is not outdated for it."""
+    service = config.index
+    out = []
+    if index.embed_model is not None:
+        model = config.models.embedding.get(service.embedding) if service.embedding else None
+        if model is None or model.fingerprint != index.fingerprint:
+            out.append("embedding")
+    if index.normaliser != service.normaliser:
+        out.append("normaliser")
+    if index.lexicon != service.lexicon or index.own_lexicon:
+        out.append("lexicon")
+    if index.lexical_backend != lexical_backend(config):
+        out.append("lexical_backend")
+    return out
+
+
+async def outdated_now(conn: AsyncConnection[Any], index: Index, config: Config) -> list[str]:
+    """`outdated`, and whether the normaliser's code is another since the index was built."""
+    out = outdated(index, config)
+    if "normaliser" not in out:
+        try:
+            await normaliser_for(conn, index)
+        except NormaliserError:
+            out.append("normaliser")
+    return out
+
+
+async def all_outdated(conn: AsyncConnection[Any], config: Config) -> dict[str, list[str]]:
+    """The collections with an outdated index and the settings that differ."""
+    cur = await conn.execute("SELECT id, name FROM collections ORDER BY name")
+    names = {int(i): str(n) for i, n in await cur.fetchall()}
+    found = await of_collections(conn, list(names))
+    checked = {
+        name: await outdated_now(conn, found[i], config) for i, name in names.items() if i in found
+    }
+    return {name: fields for name, fields in checked.items() if fields}
 
 
 def _input_tokens(config: Config, options: dict[str, Any], prefix: str) -> int | None:
@@ -299,9 +357,8 @@ def _input_tokens(config: Config, options: dict[str, Any], prefix: str) -> int |
 
 
 async def create(conn: AsyncConnection[Any], config: Config, collection_id: int) -> Index:
-    """The index of a new collection, from `index.defaults`, with its vector table."""
-    d = config.index.defaults
-    r = await resolve(conn, config, collection_id, {f: getattr(d, f) for f in FIELDS})
+    """The index of a new collection, from the configuration, with its vector table."""
+    r = await resolve(conn, config, _new(config))
     cur = await conn.execute(
         "INSERT INTO indexes (collection_id, chunker, chunker_version, chunker_options,"
         " embed_model, embed_fingerprint, embed_dim, normaliser, normaliser_version,"

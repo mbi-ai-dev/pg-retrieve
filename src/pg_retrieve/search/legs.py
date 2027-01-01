@@ -1,4 +1,5 @@
-"""The lexical and the vector leg: one ranked list per query and index (docs/spec.md 13.4, 13.5).
+"""The lexical and the vector leg on one index (docs/spec.md 13.4, 13.5); `fusion.merge` makes
+one list per query of the answers of several (13.6).
 
 Both read chunks through `document_index_state`, so only the version an index serves is
 searched (9.3), and apply the filter predicate in the same statement, before ranking.
@@ -13,7 +14,6 @@ import math
 import re
 from collections import OrderedDict
 from dataclasses import dataclass, field
-from datetime import datetime
 from typing import Any
 
 from psycopg import AsyncConnection, sql
@@ -23,7 +23,7 @@ from pg_retrieve.config import Config
 from pg_retrieve.embedding import Embedder
 from pg_retrieve.embedding.inputs import document_prefix
 from pg_retrieve.embedding.second_try import embed_query
-from pg_retrieve.indexes import stats
+from pg_retrieve.indexes.stats import Terms
 from pg_retrieve.indexes.store import Index
 from pg_retrieve.search.filters import Predicate
 from pg_retrieve.search.lexquery import LexQuery
@@ -45,16 +45,15 @@ class Hit:
     document_id: int
     score: float
     rank: int  # from 1
+    collection: str = ""  # set when the lists of several collections are merged
 
 
 @dataclass
 class LegResult:
     hits: list[Hit]
-    ranker: str | None = None  # lexical: the ranker that produced the scores
     exact: bool = False  # vector: an exact scan instead of HNSW
     cut_short: bool = False  # vector: fewer hits than asked because the scan stopped
     notes: list[str] = field(default_factory=list)
-    stats_at: datetime | None = None  # lexical bm25: when its statistics were refreshed
 
 
 def _hits(rows: list[Any]) -> list[Hit]:
@@ -98,16 +97,12 @@ async def lexical(
     query: LexQuery,
     predicate: Predicate,
     k: int,
-    ranker: str = "ts_rank_cd",
+    bm25: Terms | None = None,
 ) -> LegResult:
-    notes: list[str] = []
+    """Ranked by BM25 with the statistics `bm25`, or by `ts_rank_cd` without."""
     await _local(conn, "statement_timeout", config.search.db_timeout_ms)
-    if ranker == "bm25":
-        st = await stats.get(conn, index.id)
-        if st is not None:
-            return await _bm25(conn, config, index, query, predicate, k, st)
-        # no statistics yet (6.5): ts_rank_cd stands in, and says so
-        notes.append("bm25 statistics are not available yet; ranked with ts_rank_cd")
+    if bm25 is not None:
+        return await _bm25(conn, config, index, query, predicate, k, bm25)
     matching, source = await _matching(conn, index, query.candidates, predicate)
     cur = await conn.execute(
         sql.SQL(
@@ -124,7 +119,7 @@ async def lexical(
             filter=predicate.sql,
         )
     )
-    return LegResult(_hits(list(await cur.fetchall())), ranker="ts_rank_cd", notes=notes)
+    return LegResult(_hits(list(await cur.fetchall())))
 
 
 async def _bm25(
@@ -134,19 +129,14 @@ async def _bm25(
     query: LexQuery,
     predicate: Predicate,
     k: int,
-    st: stats.Stats,
+    st: Terms,
 ) -> LegResult:
-    """BM25 in SQL over the stored tsvector (6.4)."""
+    """BM25 in SQL over the stored tsvector (6.4). The weights come from all collections
+    of the request, the cap from what this statement would read."""
     cfg = config.lexical.bm25
-    cur = await conn.execute(
-        sql.SQL(
-            "SELECT l.lexeme, least(coalesce(t.df, 1), {n}) FROM unnest({lexemes}) l(lexeme)"
-            " LEFT JOIN lex_term_stats t ON t.index_id = {index} AND t.lexeme = l.lexeme"
-        ).format(n=sql.Literal(st.n_chunks), lexemes=query.lexemes, index=sql.Literal(index.id))
-    )
-    terms = sorted(((str(lx), int(df)) for lx, df in await cur.fetchall()), key=lambda t: t[1])
+    terms = sorted(st.df_in(index.id).items(), key=lambda t: (t[1], t[0]))
     if not terms:
-        return LegResult([], ranker="bm25", stats_at=st.refreshed_at)
+        return LegResult([])
     rare: list[str] = []
     total = 0
     for lexeme, df in terms:  # the rarer terms, while their candidates fit the cap
@@ -168,7 +158,7 @@ async def _bm25(
         sql.SQL("({}, {}::float8)").format(
             sql.Literal(lx), sql.Literal(math.log1p((st.n_chunks - df + 0.5) / (df + 0.5)))
         )
-        for lx, df in terms
+        for lx, df in st.df.items()
     )
     matching, source = await _matching(conn, index, candidates, predicate)
     cur = await conn.execute(
@@ -196,7 +186,7 @@ async def _bm25(
             k=sql.Literal(k),
         )
     )
-    return LegResult(_hits(list(await cur.fetchall())), ranker="bm25", stats_at=st.refreshed_at)
+    return LegResult(_hits(list(await cur.fetchall())))
 
 
 def _tsquery(lexemes: list[str]) -> sql.Composable:
