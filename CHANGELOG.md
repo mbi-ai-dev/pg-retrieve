@@ -1,3 +1,13 @@
+## v0.9.0 (2027-01-01)
+
+### Feat
+
+- send instructions on a collection only to its readers
+
+### Fix
+
+- describe the filter syntax in the MCP tools
+
 ## v0.8.0 (2027-01-01)
 
 ### BREAKING CHANGE
