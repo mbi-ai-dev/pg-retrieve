@@ -13,11 +13,19 @@ from test_search_legs import COLL, MODEL, corpus, embedders  # noqa: F401 (fixtu
 from pg_retrieve.mcp_server import TOOLS, instructions
 
 VERSION = "2025-06-18"
+MODERN = "2026-07-28"  # has `server/discover` in place of `initialize`
 HEADERS = {"accept": "application/json, text/event-stream", "mcp-protocol-version": VERSION}
 BASE: dict[str, Any] = {
     "models": {"endpoints": {"gw": {"base_url": "http://unused"}}, "embedding": {"bow": MODEL}},
     "index": {"embedding": "bow", "normaliser": "physics", "lexicon": "physics@1"},
-    "mcp": {"instructions": "Collections hold DELPHI notes."},
+    "mcp": {
+        "instructions": "Collections hold DELPHI notes.",
+        "collection_instructions": {
+            COLL: "Internal notes.",
+            f"{COLL.split('/')[0]}/*": "One experiment.",
+            "secret/plans": "Nobody may know.",
+        },
+    },
 }
 
 
@@ -60,7 +68,10 @@ def test_initialize_and_list(client: TestClient, root: str) -> None:
     info = r.json()["result"]
     assert info["serverInfo"]["name"] == "pg-retrieve"
     assert "Write separate `lex`" in info["instructions"]
-    assert info["instructions"].endswith("Collections hold DELPHI notes.")
+    assert info["instructions"].endswith(
+        "Collections hold DELPHI notes.\n\nCollections:\n"
+        f"- `{COLL}`: Internal notes.\n- `{COLL.split('/')[0]}/*`: One experiment."
+    )
     tools = rpc(client, root, "tools/list").json()["result"]["tools"]
     by_name = {t["name"]: t for t in tools}
     assert set(by_name) == TOOLS
@@ -72,6 +83,30 @@ def test_initialize_and_list(client: TestClient, root: str) -> None:
     for name in ("search", "list_documents"):  # the syntax, not only the fields (7.5)
         filters = by_name[name]["inputSchema"]["properties"]["filters"]
         assert '{"from": .., "to": ..}' in filters["description"]
+
+
+@pytest.mark.db
+@pytest.mark.usefixtures("corpus")
+def test_instructions_name_only_readable_collections(client: TestClient, run_cli: Cli) -> None:
+    params = {
+        "protocolVersion": VERSION, "capabilities": {}, "clientInfo": {"name": "t", "version": "1"},
+    }  # fmt: skip
+    eve = token_for(run_cli, "eve")  # no grant on any collection
+    text = rpc(client, eve, "initialize", params).json()["result"]["instructions"]
+    assert text.endswith("Collections hold DELPHI notes.")
+    run_cli("grant", "principal", "eve", COLL, "read")
+    text = rpc(client, eve, "initialize", params).json()["result"]["instructions"]
+    assert f"- `{COLL}`: Internal notes." in text
+    assert "secret" not in text
+    meta = {
+        "io.modelcontextprotocol/protocolVersion": MODERN,
+        "io.modelcontextprotocol/clientInfo": {"name": "t", "version": "1"},
+        "io.modelcontextprotocol/clientCapabilities": {},
+    }
+    modern = {"mcp-protocol-version": MODERN, "mcp-method": "server/discover"}
+    r = rpc(client, eve, "server/discover", {"_meta": meta}, **modern)
+    assert r.status_code == 200, r.text
+    assert r.json()["result"]["instructions"] == text
 
 
 @pytest.mark.db

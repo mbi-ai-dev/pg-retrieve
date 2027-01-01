@@ -10,11 +10,11 @@ MCP session lives in a replica (4.2).
 from __future__ import annotations
 
 import json
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from types import SimpleNamespace
 from typing import Annotated, Any, Literal
 
-from mcp.server.context import ServerRequestContext
+from mcp.server.context import CallNext, ServerRequestContext
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ResourceError, ResourceNotFoundError, ToolError
 from mcp.server.streamable_http_manager import StreamableHTTPASGIApp, StreamableHTTPSessionManager
@@ -39,7 +39,8 @@ import pg_retrieve
 from pg_retrieve import plain, reading
 from pg_retrieve.api.deps import Service, authenticate, bearer, with_agent_token
 from pg_retrieve.api.errors import BEARER_INVALID, ApiError
-from pg_retrieve.auth.model import Caller
+from pg_retrieve.auth import store as auth_store
+from pg_retrieve.auth.model import Caller, matches
 from pg_retrieve.auth.oidc import IssuerUnavailableError
 from pg_retrieve.config import McpConfig
 from pg_retrieve.search import pipeline
@@ -80,10 +81,42 @@ _SEARCH = (
 Str = Annotated[str, Field(min_length=1, max_length=1000)]
 
 
-def instructions(tools: set[str], extra: str = "") -> str:
+def instructions(
+    tools: set[str],
+    extra: str = "",
+    by_collection: Mapping[str, str] | None = None,
+    readable: Collection[str] = (),
+) -> str:
+    """The server instructions; of `by_collection` only what matches a `readable` name."""
     lines = [f"- {text}" for needs, text in _INSTRUCTIONS if set(needs) <= tools]
     out = "pg-retrieve: hybrid search over Markdown documents.\n" + "\n".join(lines)
-    return out + ("\n\n" + extra.strip() if extra.strip() else "")
+    if extra.strip():
+        out += "\n\n" + extra.strip()
+    shown = [
+        f"- `{pattern}`: {text.strip()}"
+        for pattern, text in (by_collection or {}).items()
+        if any(matches(pattern, name) for name in readable)
+    ]
+    return out + ("\n\nCollections:\n" + "\n".join(shown) if shown else "")
+
+
+class _InstructionsByCaller:
+    """Adds the instructions on collections the caller can read (4.3)."""
+
+    def __init__(self, config: McpConfig) -> None:
+        self.config = config
+
+    async def __call__(self, ctx: ServerRequestContext[Any, Any], call_next: CallNext) -> Any:
+        result = await call_next(ctx)
+        if ctx.method not in ("initialize", "server/discover") or not isinstance(result, dict):
+            return result
+        svc, who = _state_of(ctx.request)
+        async with svc.pool.connection() as conn:
+            readable = await auth_store.visible_collections(conn, who)
+        text = instructions(
+            TOOLS, self.config.instructions, self.config.collection_instructions, readable
+        )
+        return {**result, "instructions": text}
 
 
 def _state(ctx: Context) -> tuple[Service, Caller]:
@@ -172,6 +205,7 @@ def build(config: McpConfig) -> MCPServer:
         name="pg-retrieve",
         version=pg_retrieve.__version__,
         instructions=instructions(TOOLS, config.instructions),
+        middleware=[_InstructionsByCaller(config)] if config.collection_instructions else None,
     )
 
     @server.tool(

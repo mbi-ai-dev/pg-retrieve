@@ -1162,6 +1162,21 @@ returned by `list_collections`, never added here (7.5). Per-deployment additions
 id formats, the preference for journal versions) come from config, so the DELPHI
 specifics never sit in code: `mcp.instructions` is appended to the generic text.
 
+**Instructions by caller (decided 2027-01-01).** `mcp.instructions` reaches everyone with a
+valid token, so it must not name a collection that some of them cannot read: the name alone
+tells that it exists, and agents try to search it. What is said about one collection goes to
+`mcp.collection_instructions`, a map from a collection name, or a prefix such as `delphi/*`,
+to a text.
+
+- A text is sent only to a caller who can read a collection that its key matches, as a list
+  after `mcp.instructions`, each with its key, in the order of the configuration.
+- It is made for every `initialize` and `server/discover` from the caller's rights at that
+  moment. A session keeps what it got; the tools check the rights on every call.
+- A text may not name other collections that its readers may not know. The service cannot
+  check that.
+- An operator writes these texts. The `guidance` of a profile (7.5), written by a collection
+  admin, still stays out.
+
 ### 4.4 Tools
 
 All tools take only collections the principal can read; others behave as nonexistent.
@@ -4150,6 +4165,7 @@ mcp:
   allowed_hosts: []                   # Host values accepted on the endpoint; empty: no check
   allowed_origins: []                 # Origin values accepted; empty: no check
   instructions: ""                    # appended to the generic server instructions (4.3)
+  collection_instructions: {}         # name or prefix/*: text, only for its readers (4.3)
 
 telemetry:                            # section 15; the exporter uses the OTEL_* variables
   capture_content: false              # query and prompt text in spans and logs (15.5)
