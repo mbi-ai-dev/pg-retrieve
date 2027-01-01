@@ -1973,7 +1973,7 @@ ingestion chain it is an API client with `write` on its collections.
 | Package | Source | Status |
 |---|---|---|
 | `pg-retrieve-web` | websites, public or behind a sign-in | planned |
-| `pg-retrieve-inspire` | papers selected by an INSPIRE-HEP query or identifier list, with metadata refresh and arXiv versions | proposed; the MBI chain is its first draft |
+| `pg-retrieve-inspire` | papers selected by an INSPIRE-HEP query or identifier list, with metadata refresh, arXiv versions and conversion to Markdown | proposed; the MBI chain is its first draft |
 
 **`pg-retrieve-web`.** Turns the pages of configured sites into documents and keeps them
 current.
@@ -2005,6 +2005,68 @@ current.
   nothing (10.8).
 - **Outbound**: the job sends requests only to the configured sites; page text goes only
   to the service.
+
+**`pg-retrieve-inspire`** (proposed 2026-12-26). Turns papers into documents and keeps
+them current: a registry of identifiers, metadata from INSPIRE-HEP, the files, their
+conversion, and the synchronising run of 10.8. A paper needs a different conversion
+depending on what exists of it, so conversion has several **routes** with one result.
+
+| Route | Input | For | Status |
+|---|---|---|---|
+| `arxiv-html` | arXiv's HTML (LaTeXML) for the text, the PDF for the page numbers | papers with an HTML version on arXiv | built in `pg-retrieve-mbi` |
+| `docling` | a PDF with a text layer | other born-digital papers | not built |
+| `docling-ocr` | a PDF of page images | scans | not built; the DELPHI corpus was converted this way outside these packages |
+
+- **One result.** Every route takes local files and returns the Markdown text, the
+  `pages` map (9.2), and a list of problems. A stretch whose page is not known is marked
+  unknown, never guessed. Formulas are LaTeX between `$` or `$$` in every route, which
+  the `physics` normaliser (2.3) relies on. What follows conversion does not depend on
+  the route.
+- **Choice of route.** The deployment package lists the routes it allows, in order of
+  preference; the default is the order of the table. The first route whose input exists
+  is used, and `docling` counts only when the PDF has a usable text layer. A route can
+  be fixed for one paper, for example when the text layer of an old scan is poor. A
+  paper that no route can convert is reported and not sent.
+- **Exact before recognised.** `arxiv-html` comes first because its formulas are the
+  authors' LaTeX; the Docling routes recognise them from the page.
+- **Variants** are options of a route, not routes of their own: the OCR engine and
+  language, or a vision model that corrects symbols. A model is a configured endpoint
+  as in 14.3. It receives page images, so the rules for document content apply to it.
+- **Macros.** LaTeXML leaves commands it does not know in the text, such as those of a
+  collaboration's style files. The package keeps a table of known ones and replaces
+  them; any other is reported as a problem.
+- **Provenance.** `source.conversion` names the route, its version and its options. It is
+  part of `metadata_hash`, not of `version`: a paper converted again with the same text
+  costs a metadata update, and only changed text is embedded again (10.3).
+- **Converting again.** A paper is converted again when its input, its route or the
+  version of the route changes, all from the local cache. When a better route becomes
+  possible, for example when arXiv adds an HTML version, the next run takes it, and the
+  text is replaced under the same `doc_id`.
+- **Files not on arXiv** come from a directory that the deployment package fills. The
+  converters work without INSPIRE and arXiv, so a deployment package can use them for
+  its other PDFs.
+- **Dependencies.** Docling and its models are an optional extra of the package. A
+  deployment that uses only `arxiv-html` does not install them. The conversion runs in
+  the job (10.8), never in the service.
+- **Outbound**: INSPIRE and arXiv receive identifiers only. Document content goes to the
+  service and, when configured, to the model endpoint above.
+
+The deployment package keeps the registry, the profile, the lexicon, the mapping of
+fields particular to its corpus, the allowed routes and the schedule.
+
+Order of work: the `arxiv-html` route stays in `pg-retrieve-mbi` until a Docling route is
+needed. The package is created then, because the second route is what tests the common
+result. DELPHI keeps its converted files; it can use the package for new documents.
+
+Open:
+
+1. **Name.** The package now covers more than INSPIRE. `pg-retrieve-papers` would say so,
+   but is one letter away from `pg-retrieve-paper`, the publication.
+2. **Test for a usable text layer**: characters per page, or a comparison with OCR on a
+   few pages.
+3. **Quality of the Docling routes for formulas**, measured on papers that also have an
+   HTML version: the HTML serves as the reference.
+4. **Where Docling runs**: a CPU job, or the GPU worker used for embedding.
 
 ### 8.7 Decisions taken
 
@@ -2673,8 +2735,8 @@ markers they differ from the line numbers of the exported file. Citations by lin
 against the old, marker-free DELPHI files stay valid, because those files are ingested
 as they are.
 
-Corpus-specific ways to produce `pages` (such as reading Docling JSON provenance) belong to
-the deployment package, which posts `pages` directly (A.3).
+Other ways to produce `pages` (such as reading Docling JSON provenance) belong to the
+deployment package (A.3) or to a source package (8.6.1), which posts `pages` directly.
 
 ### 10.8 Scheduled ingestion
 
