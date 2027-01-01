@@ -497,7 +497,8 @@ class McpConfig(Section):
     max_chars: int = Field(12000, ge=1)
     allowed_hosts: list[str] = []
     allowed_origins: list[str] = []
-    instructions: str = ""
+    instructions: str = ""  # for every caller: must not name a collection some cannot read
+    collection_instructions: dict[str, str] = {}  # name or prefix/*: text for its readers
 
 
 class TelemetryConfig(Section):
