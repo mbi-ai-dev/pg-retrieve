@@ -2391,7 +2391,11 @@ it is `lexical`, to wait for a worker's vectors.
   9.3 and `queued` false. Each step commits on its own, so a taken-over claim resumes
   where the last one stopped. A row whose current version, or whose index
   settings, changed since the claim is left to the next claim.
-- A failure (a model error, a timeout, a rate limit) increments `attempts` and sets
+- A refused call (HTTP 429) is no failure of the document: the row goes back to the queue
+  with its `attempts` unchanged, and the queue stops calling that model for a while
+  (14.3, "Pause after a refusal"). Until then workers claim, of the indexes that use the
+  model, only `pending` rows, whose chunks and lexical data need no model.
+- Any other failure (a model error, a timeout) increments `attempts` and sets
   `lease_until` to a retry delay that doubles from `ingest.retry_base_s` (default 30).
   After `ingest.max_attempts` (default 5) the row becomes `failed` with the last
   `error`, and `queued` false. Model output the server cannot use, such as a vector of
@@ -3761,8 +3765,8 @@ models:
 - **Base URL.** `base_url` is the OpenAI base URL as the OpenAI SDK takes it, version
   prefix included (usually ending in `/v1`); the client appends `embeddings`, `models`
   and `chat/completions`. Each endpoint has one HTTP client and at most
-  `max_concurrency` requests in flight, shared by its models. A 429, a 5xx, a timeout
-  or a connection error is retried by the queue (10.3); any other 4xx, a response of
+  `max_concurrency` requests in flight, shared by its models. A 5xx, a timeout
+  or a connection error is retried by the queue (10.3), a 429 after a pause (below); any other 4xx, a response of
   the wrong shape, a vector count or dimension that does not match fails at once.
   Vectors are L2-normalised by the client when `normalise` is true, whatever the
   endpoint returns.
@@ -3800,6 +3804,27 @@ as the start-up and compatibility checks, count as `query`.
   lease, so the worker renews `lease_until` with each batch. A service that stops gives
   the row back after the current batch, instead of finishing the document.
 
+*Pause after a refusal (decided 2027-01-01).* A shared endpoint may limit the calls or
+tokens per time and refuse the rest with HTTP 429. Going on with the next document only
+brings the next refusal, and would use up the attempts of one document after another.
+
+- After a 429 the queue makes no call to that model for `background.pause_ms` (default
+  10,000). Each further refusal after a pause doubles it, up to `background.pause_max_ms`
+  (default 300,000). The first answered call of the queue sets it back.
+- A `Retry-After` header, in seconds or as a date, makes the pause longer when it asks for
+  more, also beyond `pause_max_ms`, but at most one hour. It never makes it shorter.
+- Every pause is lengthened by a random part of up to 20%, so that replicas and other
+  services do not come back at the same moment.
+- Calls already waiting for their turn are not sent. Several refusals of calls sent before
+  the pause count once.
+- The refused call may be a search's: the limit is shared, so indexing makes room.
+  Searches themselves never wait for the pause. A refused query embedding leaves the
+  vector leg `unavailable`, as any failed one. Refusals of a chat model do not count, as
+  its limit may be a different one.
+- Documents are not marked `failed` for this, however long it lasts. The service logs a
+  warning for each pause, and `GET /collections/{c}/index` has `embedding_paused_s`, the
+  seconds left (0 without a pause) in the replica that answers.
+
 *A search waits a bounded time.* The endpoint's 30 s is longer than `search.timeout_ms`, so
 without a timeout of its own a slow query embedding would fail the search with 503 instead
 of leaving it lexical (13.10).
@@ -3815,7 +3840,8 @@ of leaving it lexical (13.10).
 models:
   endpoints:
     gateway:
-      background: {max_concurrency: 1, quiet_ms: 1000, max_wait_ms: 10000, target_ms: 1000}
+      background: {max_concurrency: 1, quiet_ms: 1000, max_wait_ms: 10000, target_ms: 1000,
+                   pause_ms: 10000, pause_max_ms: 300000}
 search:
   embed: {timeout_ms: 5000, second_try_ms: 1000}
 ```
@@ -3827,7 +3853,7 @@ Consequences and limits:
   mostly stay at 1. Large loads belong to a worker (10.4), which does not use this endpoint. An
   endpoint with a GPU of its own can raise `background.max_concurrency`.
 - The rules hold per process. Replicas do not see each other's searches; with several,
-  each keeps its own background limit.
+  each keeps its own background limit and its own pause.
 - Calls of other users of the endpoint are outside our control; only the timeout and the
   second try help against them.
 - `background` does not change results and stays out of the config hash (14.6);
