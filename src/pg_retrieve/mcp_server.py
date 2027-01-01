@@ -115,6 +115,16 @@ InCollection = Annotated[
     Field(description="the document's collection; needed only when the id is in several"),
 ]
 
+Filters = Annotated[
+    dict[str, Any] | None,
+    Field(
+        description="metadata filters by the fields of list_collections, all of which must hold: "
+        'a value, a list (any of them), {"from": .., "to": ..} for numbers and dates (inclusive, '
+        'either may be left out), {"any": [..]} or {"all": [..]} for list fields. Example: '
+        '{"year": {"from": 1997}, "language": ["en", "fr"]}'
+    ),
+]
+
 
 class _Server(MCPServer):
     """`resources/list` per caller and paginated, where the SDK lists only registered
@@ -185,10 +195,7 @@ def build(config: McpConfig) -> MCPServer:
             list[str] | None,
             Field(description="collection names or prefixes such as delphi/*; default all"),
         ] = None,
-        filters: Annotated[
-            dict[str, Any] | None,
-            Field(description="metadata filters, by the fields of list_collections"),
-        ] = None,
+        filters: Filters = None,
         mode: Literal["lex", "vec", "hybrid"] = "hybrid",
         rerank: bool | None = None,
         limit: Annotated[int, Field(ge=1, le=50)] = 10,
@@ -258,7 +265,7 @@ def build(config: McpConfig) -> MCPServer:
         collections: Annotated[
             list[str] | None, Field(description="names or prefixes such as delphi/*")
         ] = None,
-        filters: dict[str, Any] | None = None,
+        filters: Filters = None,
         sort: str = "doc_id",
         fields: list[str] | None = None,
         limit: Annotated[int, Field(ge=1, le=100)] = 20,

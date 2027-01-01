@@ -1768,6 +1768,8 @@ document_aliases(doc_id, scheme, value)  UNIQUE (collection_id, scheme, value)
   including list-length filters, plus `alias` (`scheme:value`).
 - **`outline`** includes the metadata (long lists truncated with their length) and the
   aliases.
+- **The syntax of 7.3 is in the description of `filters`** of both tools, with an example:
+  agents guess operators of other systems (`gte`) when only the fields are named.
 - The HTTP API accepts the same filters and alias lookups.
 
 **Per-collection wording (decided 2026-11-29, resolving 8.8 item 12).** DELPHI needs

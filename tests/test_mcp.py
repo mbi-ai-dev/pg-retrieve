@@ -69,6 +69,9 @@ def test_initialize_and_list(client: TestClient, root: str) -> None:
         by_name["search"]["inputSchema"]["properties"]
     )
     assert "Call `outline` before reading" in info["instructions"]
+    for name in ("search", "list_documents"):  # the syntax, not only the fields (7.5)
+        filters = by_name[name]["inputSchema"]["properties"]["filters"]
+        assert '{"from": .., "to": ..}' in filters["description"]
 
 
 @pytest.mark.db
@@ -90,6 +93,10 @@ def test_search_tool_errors(client: TestClient, root: str, run_cli: Cli) -> None
     res = call(client, root, lex=["charm"], filters={"nope": 1})
     assert res["isError"] is True
     assert res["content"][0]["text"].startswith("invalid_filter: ")
+    res = call(client, root, lex=["charm"], filters={"year": {"from": 1997}})
+    assert [h["doc_id"] for h in res["structuredContent"]["hits"]] == ["charm"]
+    res = call(client, root, lex=["charm"], filters={"year": {"from": 1998}})
+    assert res["structuredContent"]["hits"] == []
     res = call(client, root, lex=["charm"], collections=["missing"])
     assert res["content"][0]["text"].startswith("not_found: ")
     res = call(client, root, hyde="only a passage")
