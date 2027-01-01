@@ -231,9 +231,10 @@ embedding, not insertion.
 
 Kept minimal. All of it is also available to OIDC deployments.
 
-- CLI (`pg-retrieve auth ...`): create a principal, create a token for a principal, add
-  or remove a static group member, grant and revoke, list grants. The first service
-  administrator is bootstrapped from config or by this CLI with database access.
+- CLI (`pg-retrieve auth ...`): create a principal, create a token for a principal, list
+  and revoke tokens, add or remove a static group member, grant and revoke, list grants.
+  The first service administrator is bootstrapped from config or by this CLI with
+  database access.
 - HTTP, for every authenticated principal: `GET /me` (identity, groups, effective roles
   per visible collection), `GET /me/tokens`, `POST /me/tokens` (label, expiry, optional
   role ceiling and collection pattern; returns the secret once), `DELETE /me/tokens/{id}`.
@@ -254,6 +255,12 @@ Kept minimal. All of it is also available to OIDC deployments.
   as is a request without a token. `last_used_at` is updated at most once a minute.
 - **Expiry.** Every token expires: `expires_in_days` defaults to `auth.token_default_days`
   (90) and may not exceed `auth.token_max_days` (365), for the CLI as for HTTP.
+- **Operators** list and revoke the tokens of anyone with the CLI (added 2027-01-01):
+  `auth token list [<principal>]` and `auth token revoke <id>`. Over HTTP a principal
+  manages only their own, and needs an unrestricted token for it, so without the CLI
+  stopping a leaked token took a more powerful one. The list has the id, state (`active`,
+  `expired`, `revoked`, or `disabled` with its principal), owner, label, restrictions and dates,
+  never the token or its hash.
 - **Restricted tokens.** A token's `role_ceiling` caps every role it yields, and its
   `collection_pattern` hides every collection that does not match. Service-administrator
   powers need a token with neither restriction, so a token handed to an agent can never

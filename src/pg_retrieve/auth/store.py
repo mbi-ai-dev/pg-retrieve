@@ -403,6 +403,35 @@ async def revoke_token(conn: AsyncConnection[Any], principal: int, token_id: int
     return await cur.fetchone() is not None
 
 
+async def list_all_tokens(
+    conn: AsyncConnection[Any], principal: int | None = None
+) -> list[dict[str, Any]]:
+    """For operators: the tokens of one principal or of all, with owner and state."""
+    async with conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(
+            "SELECT t.id, p.subject, t.label, t.created_at, t.expires_at, t.last_used_at,"
+            " t.role_ceiling, t.collection_pattern, t.full_text,"
+            " CASE WHEN t.revoked_at IS NOT NULL THEN 'revoked'"
+            " WHEN t.expires_at <= now() THEN 'expired'"
+            " WHEN p.disabled THEN 'disabled' ELSE 'active' END AS state"
+            " FROM tokens t JOIN principals p ON p.id = t.principal_id"
+            " WHERE %(p)s::bigint IS NULL OR t.principal_id = %(p)s ORDER BY t.id",
+            {"p": principal},
+        )
+        return list(await cur.fetchall())
+
+
+async def revoke_any_token(conn: AsyncConnection[Any], token_id: int) -> str | None:
+    """For operators: revoke a token of anyone; its owner, or None without a valid one."""
+    cur = await conn.execute(
+        "UPDATE tokens t SET revoked_at = now() FROM principals p"
+        " WHERE t.id = %s AND p.id = t.principal_id AND t.revoked_at IS NULL RETURNING p.subject",
+        (token_id,),
+    )
+    row = await cur.fetchone()
+    return str(row[0]) if row else None
+
+
 async def add_member(conn: AsyncConnection[Any], group: str, subject: str) -> None:
     pid = await principal_id(conn, subject)
     await conn.execute(
