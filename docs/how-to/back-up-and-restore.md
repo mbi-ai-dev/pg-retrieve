@@ -117,8 +117,10 @@ of the dump are: the copy continues with them and calls the model endpoint.
 5. Keep the old database until the new one has proved itself. Going back means pointing the
    service at the old one again.
 
-Changing the embedding model or the chunker of a large collection without a gap works the
-same way: rebuild the collection on the copy between steps 1 and 2, then switch.
+Changing the chunker of a large collection without a gap works the same way: rebuild the
+collection on the copy between steps 1 and 2, then switch. So does changing the embedding
+model, which is the same for all collections: start the instance on the copy with the new
+model in its configuration, and rebuild every collection there.
 
 ## Remove the copy
 

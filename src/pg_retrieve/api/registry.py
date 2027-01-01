@@ -118,6 +118,9 @@ def _add(kind: Kind) -> None:
 
     # collection scope ----------------------------------------------------------------
 
+    if kind == "lexicons":  # one lexicon for the whole service (2.6)
+        return
+
     @router.get(f"/collections/{{c:path}}/{kind}", name=f"list_collection_{kind}")
     async def list_collection(c: str, who: CallerDep, conn: ConnDep, svc: ServiceDep) -> Any:
         coll, _ = await require(svc, conn, who, c, Role.READ, f"{single}.list")
@@ -166,7 +169,6 @@ class CheckBody(Body):
     lexicon: str | dict[str, Any] | None = None  # name@version, or the lexicon itself
     cases: dict[str, Any]
     normaliser: str = "physics"
-    collection: str | None = None  # where a reference is resolved first
 
 
 @router.post("/lexicons/check")
@@ -177,15 +179,11 @@ async def check_lexicon(
     visible = await auth_store.visible_collections(conn, who)
     if not who.service_admin and not any(r >= Role.ADMIN for _, r in visible.values()):
         raise forbidden("needs admin on a collection", Denied(who.principal_id, "lexicon.check"))
-    collection_id = None
-    if body.collection is not None:
-        coll, _ = await require(svc, conn, who, body.collection, Role.READ, "lexicon.check")
-        collection_id = coll.id
     ref = None
     lexicon: dict[str, Any] | None
     if isinstance(body.lexicon, str):
         try:
-            entry = await registry.resolve(conn, "lexicons", collection_id, body.lexicon)
+            entry = await registry.resolve(conn, "lexicons", None, body.lexicon)
         except registry.RegistryError as exc:
             raise registry_error(exc) from exc
         lexicon, ref = entry.body, entry.ref

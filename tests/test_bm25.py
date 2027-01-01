@@ -21,9 +21,7 @@ INDEX = f"/collections/{COLL}/index"
 def base_config(**bm25: Any) -> dict[str, Any]:
     return {
         "models": {"endpoints": {"gw": {"base_url": "http://unused"}}, "embedding": {"bow": MODEL}},
-        "index": {
-            "defaults": {"embedding": "bow", "normaliser": "physics", "lexicon": "physics@latest"}
-        },
+        "index": {"embedding": "bow", "normaliser": "physics", "lexicon": "physics@1"},
         "lexical": {"bm25": {"check_interval_s": 0, **bm25}},
     }
 

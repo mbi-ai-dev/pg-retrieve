@@ -35,16 +35,11 @@ async def rebuild(
     *,
     server_fill: bool = True,
 ) -> Rebuilt:
-    """Apply `given` (names of `store.FIELDS`) over the stored settings."""
+    """Apply `given` (names of `store.FIELDS`) over the stored settings, and the service's
+    settings as they are now."""
     await allow_long(conn)
     old = await store.get(conn, collection_id, "rebuild")
-    new = await store.resolve(
-        conn,
-        config,
-        collection_id,
-        _settings(old, given),
-        None if "lexicon" in given else old.lexicon_id,
-    )
+    new = await store.resolve(conn, config, _settings(config, old, given))
     if _stored(old) == _wanted(new):
         return Rebuilt(old, False, [], 0)
     await conn.execute(
@@ -80,14 +75,12 @@ async def rebuild(
     return Rebuilt(await store.get(conn, collection_id), True, removed, affected)
 
 
-def _settings(old: Index, given: dict[str, Any]) -> dict[str, Any]:
+def _settings(config: Config, old: Index, given: dict[str, Any]) -> dict[str, Any]:
     kept: dict[str, Any] = {
         "chunker": old.chunker,
         "chunker_options": old.chunker_options,
-        "embedding": old.embed_model,
-        "normaliser": old.normaliser,
-        "lexicon": old.lexicon,
-        "lexical_backend": old.lexical_backend,
+        # a service that gave up its model takes the vectors along
+        "vectors": old.embed_model is not None and config.index.embedding is not None,
     }
     if given.get("chunker", old.chunker) != old.chunker:
         kept["chunker_options"] = {}  # the stored ones belong to the other chunker

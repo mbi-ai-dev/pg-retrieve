@@ -2,14 +2,16 @@
 
     rrf(c) = Σ over lists l containing c   W_leg(l) · w_l / (k + rank_l(c))
 
-Lists of different indexes and models fuse on ranks alone. Ties go to the better best
-rank in any list, then to the chunk id, so the order is reproducible.
+The answers of several collections to one query are first merged into one list, by score:
+the service's one model and the common statistics make them comparable. The lists of
+different queries and legs fuse on ranks alone. Ties go to the better best rank in any
+list, then to the chunk id, so the order is reproducible.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Literal
 
 from pg_retrieve.search.legs import Hit
@@ -19,11 +21,10 @@ Leg = Literal["lex", "vec"]
 
 @dataclass(frozen=True)
 class RankedList:
-    """One leg's list for one query and one collection."""
+    """One leg's list for one query, over all collections of the request."""
 
     leg: Leg
     query: str
-    collection: str
     weight: float
     hits: Sequence[Hit]
 
@@ -34,7 +35,6 @@ class ListRank:
 
     leg: Leg
     query: str
-    collection: str
     rank: int
     score: float
 
@@ -53,6 +53,13 @@ class Fused:
     protected: bool = False
 
 
+def merge(answers: Iterable[tuple[str, Sequence[Hit]]], k: int) -> list[Hit]:
+    """The best `k` of the answers of several collections, `(name, hits)`, ranked together."""
+    hits = [replace(h, collection=name) for name, got in answers for h in got]
+    hits.sort(key=lambda h: (-h.score, h.chunk_id, h.row_id))
+    return [replace(h, rank=i) for i, h in enumerate(hits[:k], 1)]
+
+
 def fuse(
     lists: Iterable[RankedList],
     k: int,
@@ -67,7 +74,7 @@ def fuse(
             f = out.get(hit.row_id)
             if f is None:
                 f = out[hit.row_id] = Fused(
-                    hit.row_id, hit.chunk_id, hit.document_id, lst.collection, best_rank=hit.rank
+                    hit.row_id, hit.chunk_id, hit.document_id, hit.collection, best_rank=hit.rank
                 )
             f.rrf += weights.get(lst.leg, 1.0) * lst.weight / (k + hit.rank)
             f.best_rank = min(f.best_rank, hit.rank)
@@ -75,7 +82,7 @@ def fuse(
                 f.lex = hit.score if f.lex is None else max(f.lex, hit.score)
             else:
                 f.vector = hit.score if f.vector is None else max(f.vector, hit.score)
-            f.ranks.append(ListRank(lst.leg, lst.query, lst.collection, hit.rank, hit.score))
+            f.ranks.append(ListRank(lst.leg, lst.query, hit.rank, hit.score))
     if top_bonus:
         for f in out.values():
             if f.best_rank == 1:

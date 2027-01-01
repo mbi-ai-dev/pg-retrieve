@@ -8,11 +8,11 @@ from typing import Any
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
-from helpers import Cli, h, make_collection, rebuild, token_for
+from helpers import Cli, configure, h, make_collection, rebuild, token_for
 from psycopg import sql
 
 from pg_retrieve.client import content_hash, payload_hash
-from pg_retrieve.config import EmbeddingModel
+from pg_retrieve.config import SERVICE_SETTINGS, EmbeddingModel
 from pg_retrieve.embedding import EmbeddingError, InputTooLongError
 from pg_retrieve.indexes import queue
 from pg_retrieve.indexes.fill import chunk_id
@@ -245,22 +245,54 @@ def test_settings_are_checked(client: TestClient, writer: str, root: str) -> Non
     url = f"{BASE}/index:rebuild"
     assert client.post(url, json={}, headers=h(writer)).status_code == 403
     before = client.get(f"{BASE}/index", headers=h(root)).json()
-    cases = {
-        "embedding": ("nope", "unknown model"),
-        "normaliser": ("nope", "unknown normaliser"),
-        "lexical_backend": ("pg_textsearch", "not available"),
-        "lexicon": ("missing@latest", "lexicon"),
-        "chunker_options": ({"max_chars": 1}, "chunker"),
-    }
-    for field, (value, needle) in cases.items():
-        r = client.post(url, json={field: value}, headers=h(root))
-        assert r.status_code == 422, field
-        assert needle in " ".join(r.json()["detail"]["problems"]), (field, r.json())
-    r = client.post(url, json={"embedding": "wide"}, headers=h(root))
-    assert "HNSW limit" in r.json()["detail"]["problems"][0]
-    r = client.post(url, json={"embedding": "short"}, headers=h(root))
-    assert "over the model's 512" in r.json()["detail"]["problems"][0]
+
+    def problems(**body: Any) -> str:
+        r = client.post(url, json=body, headers=h(root))
+        assert r.status_code == 422, r.text
+        return " ".join(r.json()["detail"]["problems"])
+
+    assert "chunker" in problems(chunker_options={"max_chars": 1})
+    assert "no embedding model" in problems(vectors=True)
+    for name in SERVICE_SETTINGS:  # of earlier versions: the answer names the new place
+        r = client.post(url, json={name: None}, headers=h(root))
+        assert r.status_code == 422
+        assert f"index.{name}" in r.json()["detail"]["errors"][0]["message"]
+    bad: list[tuple[dict[str, Any], str]] = [
+        ({"normaliser": "nope"}, "unknown normaliser"),
+        ({"normaliser": "physics"}, "needs a lexicon"),
+        ({"lexicon": "missing@1"}, "index.lexicon"),
+        ({"lexical_backend": "pg_textsearch"}, "not available"),
+    ]
+    good = client.app.state.service.config  # type: ignore[attr-defined]
+    for changes, needle in bad:
+        configure(client, **changes)
+        assert needle in problems()
+        client.app.state.service.config = good  # type: ignore[attr-defined]
+    for name, needle in (("wide", "HNSW limit"), ("short", "over the model's 512")):
+        configure(client, embedding=name)
+        assert needle in problems(vectors=True)
+        client.app.state.service.config = good  # type: ignore[attr-defined]
     assert client.get(f"{BASE}/index", headers=h(root)).json() == before
+
+
+def test_outdated_indexes(client: TestClient, writer: str, root: str) -> None:
+    def outdated() -> list[str]:
+        return list(client.get(f"{BASE}/index", headers=h(writer)).json()["outdated"])
+
+    assert outdated() == []
+    configure(client, embedding="fake")
+    assert outdated() == []  # without vectors by the collection's choice
+    rebuild(client, root, COLL, vectors=True)
+    assert outdated() == []
+    configure(client, embedding="worker", normaliser="physics", lexicon="physics@1")
+    assert outdated() == ["embedding", "normaliser", "lexicon"]
+    got = rebuild(client, root, COLL)  # an empty body brings it up to date
+    assert got["removed"] == ["vectors", "lexical"]
+    assert got["embedding"]["model"] == "worker"
+    assert outdated() == []
+    rebuild(client, root, COLL, vectors=False)
+    assert outdated() == []
+    assert rebuild(client, root, COLL)["embedding"] is None  # and stays without
 
 
 def test_deleting_the_collection_drops_the_vector_table(
@@ -287,10 +319,10 @@ def test_info_reports_what_each_readable_collection_uses(
     make_collection(client, root, "other/secret")
     r = client.post("/lexicons/vocab", json={"units": ["GeV"]}, headers=h(root))
     assert r.status_code in (200, 201), r.text
-    rebuild(client, root, COLL, embedding="fake", normaliser="physics", lexicon="vocab@latest")
+    rebuild(client, root, COLL, embedding="fake", normaliser="physics", lexicon="vocab@1")
 
     info = client.get("/info", headers=h(writer)).json()
-    assert info["models"]["embedding"] is None  # the default for new collections
+    assert info["models"]["embedding"] is not None
     assert set(info["collections"]) == {COLL}  # the other one is not mentioned
     assert "secret" not in str(info)
     got = info["collections"][COLL]

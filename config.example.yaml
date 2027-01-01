@@ -62,11 +62,10 @@ models:
       extra_body:                     # reasoning off where a model has it on by default
         chat_template_kwargs: {enable_thinking: false}
 
-index:
-  defaults:
-    embedding: gemma
-    normaliser: physics
-    lexicon: physics@latest
+index:                                # of all collections, so that they share one ranking
+  embedding: gemma
+  normaliser: physics
+  lexicon: physics@1                  # an exact version; a new one needs a rebuild
 
 search:
   expand:

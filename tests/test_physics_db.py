@@ -65,7 +65,7 @@ def test_an_index_stores_symbols_unstemmed(
     client: TestClient, root: str, db: psycopg.Connection
 ) -> None:
     make_collection(client, root, COLL)
-    got = rebuild(client, root, COLL, normaliser="physics", lexicon="physics@latest")
+    got = rebuild(client, root, COLL, normaliser="physics", lexicon="physics@1")
     assert got["lexicon"] == "physics@1"
     docs: dict[str, str] = {}
     for i, group in enumerate(CASES["same"]):

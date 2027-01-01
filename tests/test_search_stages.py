@@ -66,9 +66,7 @@ def stage_config() -> dict[str, Any]:
             "embedding": {"bow": MODEL},
             "chat": {"small": chat},
         },
-        "index": {
-            "defaults": {"embedding": "bow", "normaliser": "physics", "lexicon": "physics@latest"}
-        },
+        "index": {"embedding": "bow", "normaliser": "physics", "lexicon": "physics@1"},
         "search": {"expand": {"model": "small"}, "rerank": {"model": "small"}},
     }
 

@@ -202,7 +202,7 @@ def test_refused_documents_keep_their_attempts(
     assert got["embedding_paused_s"] == round(backoff.remaining(), 1) > 0
     before = refused
     put(client, writer, "two")
-    rebuild(client, root, COLL, normaliser="physics", lexicon="physics@latest")
+    rebuild(client, root, COLL, normaliser="physics", lexicon="physics@1")
     assert state(db, "two")["state"] == "pending"
     assert once()  # rebuilding the lexical data needs no model
     assert once()

@@ -321,19 +321,46 @@ class ModelsConfig(Section):
 # index, lexical, ingest and smaller sections ----------------------------------------
 
 
+SERVICE_SETTINGS = ("embedding", "normaliser", "lexicon", "lexical_backend")
+"""Index settings that hold for every collection, as `index.<name>` (docs/spec.md 3.1)."""
+
+
 class IndexDefaults(Section):
+    """What a collection can choose, for the index of a new one (3.3)."""
+
     chunker: str = "markdown"
     chunker_options: dict[str, Any] = {}
+
+    @model_validator(mode="before")
+    @classmethod
+    def _moved(cls, v: Any) -> Any:
+        moved = [n for n in SERVICE_SETTINGS if isinstance(v, dict) and n in v]
+        if moved:
+            raise ValueError(
+                "set for the whole service since 0.8: "
+                + ", ".join(f"index.{n} instead of index.defaults.{n}" for n in moved)
+            )
+        return v
+
+
+class IndexConfig(Section):
     embedding: str | None = None
     normaliser: str = "none"
     lexicon: str | None = None
     lexical_backend: Literal["auto", "tsvector", "pg_textsearch"] = "auto"
-
-
-class IndexConfig(Section):
     defaults: IndexDefaults = IndexDefaults()
     vector_type: Literal["halfvec", "vector"] = "halfvec"
     chars_per_token_min: float = Field(1.8, gt=0)
+
+    @field_validator("lexicon")
+    @classmethod
+    def _exact_lexicon(cls, v: str | None) -> str | None:
+        if v is not None and not re.fullmatch(r"[^@]+@[1-9][0-9]*", v):
+            raise ValueError(
+                f"{v!r}: name an exact version, such as physics@1, so that every collection"
+                " gets the same"
+            )
+        return v
 
 
 class Bm25Config(Section):
@@ -550,9 +577,9 @@ class Config(Section):
         api = f"{self.server.path_prefix}/v1"
         if self.mcp.path in ("/", "/health", "/ready", api) or self.mcp.path.startswith(f"{api}/"):
             raise ValueError(f"mcp.path: {self.mcp.path} is taken by the HTTP API or a probe")
-        emb = self.index.defaults.embedding
+        emb = self.index.embedding
         if emb is not None and emb not in self.models.embedding:
-            raise ValueError(f"index.defaults.embedding: unknown model {emb!r}")
+            raise ValueError(f"index.embedding: unknown model {emb!r}")
         expand, rerank = self.search.expand, self.search.rerank
         if expand.model is not None and expand.model not in self.models.chat:
             raise ValueError(f"search.expand.model: unknown chat model {expand.model!r}")

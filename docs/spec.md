@@ -724,8 +724,8 @@ can change the vocabulary without code or a redeploy:
   as in the original, not used.
 - `aliases` is new. Each value is a list of literal phrases, or regexes written between
   slashes, replaced by the canonical token in both documents and queries. Regexes are
-  accepted only in service-wide lexicons (2.6), because a pathological pattern can stall
-  the service; collection lexicons use literal phrases. This is where an
+  accepted only from service administrators (2.6), because a pathological pattern can stall
+  the service. This is where an
   LLM-built lexicon of the long tail goes, and where a different domain adds its own
   vocabulary. Longer phrases are applied first. A phrase is matched case-insensitively on
   word boundaries, with any run of whitespace between its words. Aliases are applied
@@ -779,8 +779,7 @@ no test code. The cases file may also have `"keep": [text, ...]`, texts that mus
 out unchanged.
 
 `POST /lexicons/check` takes `{"lexicon": "name@version" | {...}, "cases": {...},
-"normaliser": "physics", "collection": "<c>"}`: a reference is resolved in
-`collection` first, then service-wide; an inline lexicon is validated as an upload by
+"normaliser": "physics"}`: an inline lexicon is validated as an upload by
 the caller would be (regexes only for service administrators). `same` and `has` run
 in Python and against the database (the tsvector of 6.3, where `has` accepts a word as
 the `english` stemmer stores it and a stopword as absent); `keep` in Python. The answer
@@ -796,11 +795,11 @@ vocabulary.
 
 - **Objects.** A lexicon has a name and numbered versions. A version is immutable: an
   upload creates the next version with its content hash, and nothing is edited in place.
-- **Scope.** A lexicon belongs either to one collection or to the service.
-  - Collection lexicons are uploaded by an `admin` of that collection and can be used
-    only by the index of that collection. With service-wide settings (3.1) no index can use
-    them any more; they are removed with that change.
-  - Service lexicons are uploaded by service administrators and can be used by every index.
+- **Scope.** A lexicon belongs to the service, since all collections use the same one (3.1).
+  - Lexicons are uploaded by service administrators.
+  - Until 0.7 a collection could have lexicons of its own. Their endpoints are gone. An
+    index built with one is outdated (3.3) and keeps using it until it is rebuilt; the
+    stored lexicon is deleted with its collection.
   - The package ships the `physics` lexicon (the DELPHI vocabulary exported from the
     sibling repository). The service registers it as a service lexicon at start-up when
     its hash is not yet present, so a fresh installation works without an upload.
@@ -811,12 +810,12 @@ vocabulary.
   version in the configuration and a rebuild of each collection (3.5), which redoes only
   the lexical data.
 - **Validation.** On upload the server checks the JSON against the schema of 2.3, rejects
-  unknown sections, rejects regexes in collection lexicons, and enforces a size limit
+  unknown sections, and enforces a size limit
   (`lexicon.max_bytes`, default 1 MB). The normaliser factory must accept it.
 - **Deletion.** A version referenced by any index cannot be deleted. Others can be
   deleted by whoever could upload them.
-- **Reading.** Readers of a collection can list and fetch its lexicons and the service
-  lexicons, so an evaluation can record exactly which vocabulary an index used.
+- **Reading.** Every authenticated caller can list and fetch the lexicons, so an
+  evaluation can record exactly which vocabulary an index used.
 
 Endpoints:
 
@@ -824,8 +823,6 @@ Endpoints:
 |---|---|---|
 | `GET /lexicons` | authenticated | service lexicons |
 | `POST /lexicons/{name}` | service admin | upload the next version of a service lexicon |
-| `GET /collections/{c}/lexicons` | `read` on `c` | collection lexicons |
-| `POST /collections/{c}/lexicons/{name}` | `admin` on `c` | upload the next version |
 | `GET …/lexicons/{name}/{version}` | as listing | fetch one version (`latest` allowed) |
 | `DELETE …/lexicons/{name}/{version}` | as upload | delete an unreferenced version |
 | `POST /lexicons/check` | `admin` on any collection | run a cases file against a lexicon, uploaded or given inline; stores nothing |
@@ -842,12 +839,13 @@ The response of an upload and a fetch carries `name`, `version`, `hash`, `scope`
 - **Idempotent uploads.** An upload equal to the latest version of that name returns it
   (`"created": false`) instead of adding a version, so start-up registration and
   re-runs of a deployment package add nothing.
-- **References** are `name@<n>` or `name@latest`. A collection's own object of that name
-  wins over a service one.
+- **References** are `name@<n>` or `name@latest`. For profiles (7.2), a collection's own
+  object of that name wins over a service one.
 - **Shape** (2.3): every section optional; unknown sections rejected; tables of strings
   where 2.3 shows them. The keys of `greek` are single letters, and no alias phrase is
   empty. An `aliases` entry between slashes is a regex: it must compile,
-  and is accepted only in service lexicons.
+  and is accepted only from a service administrator (`POST /lexicons/check` is also open
+  to collection admins).
 
 ### 2.7 Decisions taken
 
@@ -873,14 +871,14 @@ exactly one. It can be recomputed from the stored documents at any time.
 Comparing chunkers, embedding models or normalisers, and going back to an earlier state,
 are done with a copy of the database (3.7), not with several indexes side by side.
 
-**Service settings and collection settings (decided 2027-01-01, not built yet).** What
+**Service settings and collection settings (decided 2027-01-01).** What
 makes scores comparable is set once for the service, in the configuration (`index.*`,
 14.4): the embedding model, the normaliser with its lexicon, and the lexical backend. So a
 search over several collections has one ranking (13.6). A collection chooses only its
 chunker, and whether it has vectors at all. Each collection still has its own index and
 its own vector table: a search limited to a small collection does not have to step over
 the vectors of the others, and one collection is rebuilt or deleted without touching them.
-Until this is built, 0.7 chooses all of these per collection and fuses by rank alone.
+Until 0.7 all of these were chosen per collection, and fusion was by rank alone.
 
 ### 3.2 Definition
 
@@ -1515,14 +1513,16 @@ approximate by design: BM25 is insensitive to small drift in `df`, `N` and `avgd
    the last refresh) counts with `df = 1`.
 5. Order by score, return the top `n` for fusion.
 
-**Several collections (decided 2027-01-01, not built yet).** `N`, `df` and `avg_len` are
+**Several collections (decided 2027-01-01).** `N`, `df` and `avg_len` are
 those of all collections of the request together: the sums of `n_chunks` and of `df` per
 lexeme, and the mean length weighted by `n_chunks`, over their indexes. A rare word then
 weighs the same everywhere, and the scores can be put in one order. Only the collections
 searched count, so a score says nothing about one the caller cannot read; the same chunk
 may have another score in a search of another scope. A collection without statistics yet is
 scored with those of the others; only when none has any does the request fall back to
-`ts_rank_cd` (6.5), which uses no statistics and is comparable as it is.
+`ts_rank_cd` (6.5), which uses no statistics and is comparable as it is. Both cases are in
+the response's `notes`. The candidate cap (step 3) uses each collection's own `df`, since it
+bounds the work of one statement; without statistics, the common `df`.
 
 Phrases and exclusions in the lexical query are constraints on the candidate set, not
 part of the score; their syntax is in 13.3.
@@ -1538,8 +1538,9 @@ reached.
   runs in the service, not through `pg_cron`, so nothing depends on an extension.
 - A refresh replaces the index's rows in one transaction; searches see either the old
   or the new statistics.
-- While an index has no statistics yet (new, or its lexical data was rebuilt), the `bm25` ranker
-  falls back to `ts_rank_cd` and the result says so.
+- While an index has no statistics yet (new, or its lexical data was rebuilt), it is scored
+  with those of the other collections searched; without any, the `bm25` ranker falls back to
+  `ts_rank_cd`. The result says so (6.4).
 
 **Settled when implementing (2026-12-05).**
 
@@ -1575,8 +1576,8 @@ reached.
 - `df` larger than `n_chunks` (statistics older than the data) is clamped to
   `n_chunks`, so `idf` never goes below 0.
 - The response's `lex_stats_at` maps each collection whose lexical lists used `bm25` to
-  the `refreshed_at` of its index's statistics; collections ranked with `ts_rank_cd`
-  (no statistics yet, or not asked) are absent, and the note of the fallback remains.
+  the `refreshed_at` of its index's statistics; collections without statistics are absent,
+  and so are all when `ts_rank_cd` ranked.
 
 ### 6.6 Performance and the case for pg_textsearch
 
@@ -2798,7 +2799,7 @@ owns the text of a document, and metadata comes from the same job or through it.
 | Collections | `GET /collections` (`detail=true`: as MCP `list_collections`, 4.9), `POST /collections`, `GET/PATCH/DELETE /collections/{c}` | read / service admin / admin |
 | Grants | `GET/POST/DELETE /collections/{c}/grants` (1.7) | admin |
 | | `GET/POST/DELETE /grants` (all grants, prefix patterns) | service admin |
-| Profiles, lexicons | `/profiles`, `/lexicons`, `/collections/{c}/profiles`, `/collections/{c}/lexicons` (2.6, 7.2) | read / admin |
+| Profiles, lexicons | `/profiles`, `/lexicons`, `/collections/{c}/profiles` (2.6, 7.2) | read / admin |
 | Index | `GET /collections/{c}/index` (3.3), `POST /collections/{c}/index:rebuild` (3.5) | read / admin |
 | | `POST /collections/{c}/index:refresh-stats` (6.5) | write |
 | Documents | `GET /collections/{c}/documents` (list, `fields=`, filters, cursor) | read |
@@ -3474,8 +3475,8 @@ One ranked list per lexical query, over all collections of the request (13.6).
 - Each list holds the top `search.lex_k` chunks (default 50).
 - The lexical score is reported with the name of the ranker that produced it. All
   collections of a request are ranked by the same ranker, with common statistics (6.4).
-- While an index has no BM25 statistics yet (6.5), a `bm25` request is ranked with
-  `ts_rank_cd`, and the leg says so.
+- While no index searched has BM25 statistics yet (6.5), a `bm25` request is ranked with
+  `ts_rank_cd`, and the response says so.
 
 ### 13.5 Vector leg
 
@@ -3504,15 +3505,15 @@ One ranked list per vector query, over all collections of the request (13.6).
 
 ### 13.6 Fusion
 
-**One list per query and leg (decided 2027-01-01, not built yet).** Each leg asks every
+**One list per query and leg (decided 2027-01-01).** Each leg asks every
 collection for its top `lex_k` or `vec_k` chunks, in parallel, each in its own statement.
 The answers to one query are then merged into one list, ordered by score (the similarity,
 or the lexical score), ties by chunk id, and cut to `lex_k` or `vec_k`. The rank of a chunk
 is its rank in this common list. This is the list one search over all chunks would
 give, apart from the approximation of HNSW (13.5).
 
-Until this is built, every collection has its own list, and the best chunk of each gets the
-same score in the fusion.
+Until 0.7 every collection had its own list, and the best chunk of each got the same score
+in the fusion, however badly it fitted.
 
 - A collection that fits the query better fills more of the result, up to all of it. A
   client that wants hits of a certain collection searches it on its own.
@@ -3549,7 +3550,7 @@ rrf(c) = Σ over lists l containing c   W_leg(l) · w_l / (k + rank_l(c))
   request on the same data gives the same order.
 - The score components of a fused chunk are its best `lex` score over the lexical lists
   and its best `vector` score over the vector lists (absent when it is in none); with
-  `explain`, its rank and score in every list, with the list's leg, query and collection.
+  `explain`, its rank and score in every list, with the list's leg and query.
 - **Cut.** The candidates for the next stages are taken from the fused order, skipping a
   chunk when its document already has `max_per_doc` candidates (13.9), until
   `max(search.fuse_k, limit)` are taken (default 30). Applying the per-document limit
@@ -4068,7 +4069,7 @@ access:
     open: null                        # required when enabled: values that mean open, e.g. [cc0, cc-by]
     snippet_chars: 200
 
-index:                                # as decided 2027-01-01 (3.1); 0.7 has all under `defaults`
+index:                                # 3.1; until 0.7 all were under `defaults`
   embedding: null                     # of all collections: a name from models.embedding, or null
   normaliser: none                    # of all collections: or physics (2)
   lexicon: null                       # of all collections: an exact version, e.g. physics@1

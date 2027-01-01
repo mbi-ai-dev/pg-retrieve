@@ -78,27 +78,12 @@ def test_upload_checks(client: TestClient, root: str) -> None:
     assert r.json()["detail"]["problems"] == ["unknown section 'colours'"]
 
 
-def test_collection_lexicons(
-    client: TestClient, admin_of_coll: str, run_cli: Cli, root: str
-) -> None:
-    url = f"/collections/{COLL}/lexicons"
-    regex = {"aliases": {"x": ["/a+/"]}}
-    r = client.post(f"{url}/inst", json=regex, headers=h(admin_of_coll))
-    assert r.status_code == 422
-    assert r.json()["detail"]["problems"] == ["aliases.x: regexes only in service lexicons"]
-    ok = client.post(f"{url}/inst", json={"aliases": {"x": ["a b"]}}, headers=h(admin_of_coll))
-    assert ok.json()["scope"] == "collection"
-
-    run_cli("principal", "create", "bob")
-    run_cli("grant", "principal", "bob", COLL, "read")
-    bob = token_for(run_cli, "bob")
-    assert [e["name"] for e in client.get(url, headers=h(bob)).json()["lexicons"]] == ["inst"]
-    assert client.post(f"{url}/inst", json={}, headers=h(bob)).status_code == 403
-    outsider = token_for(run_cli, "eve")
-    assert client.get(url, headers=h(outsider)).status_code == 404
-    # service listing does not show collection lexicons
-    service = client.get("/lexicons", headers=h(root)).json()["lexicons"]
-    assert [e["name"] for e in service] == ["physics"]  # shipped (2.6)
+def test_collections_have_no_lexicons(client: TestClient, admin_of_coll: str) -> None:
+    """One lexicon for the whole service (2.6)."""
+    r = client.post(
+        f"/collections/{COLL}/lexicons/inst", json={"units": ["GeV"]}, headers=h(admin_of_coll)
+    )
+    assert r.status_code in (404, 405)
 
 
 def test_collection_profile_selection(client: TestClient, root: str) -> None:

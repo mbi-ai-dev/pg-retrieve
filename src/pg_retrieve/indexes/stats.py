@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -48,6 +49,55 @@ async def get(conn: AsyncConnection[Any], index_id: int) -> Stats | None:
     )
     row = await cur.fetchone()
     return None if row is None else Stats(int(row[0]), float(row[1]), row[2])
+
+
+async def of_indexes(conn: AsyncConnection[Any], index_ids: Sequence[int]) -> dict[int, Stats]:
+    """The statistics of the indexes that have any, by index id."""
+    cur = await conn.execute(
+        "SELECT index_id, n_chunks, avg_len, refreshed_at FROM lex_index_stats"
+        " WHERE index_id = ANY(%s)",
+        (list(index_ids),),
+    )
+    return {int(r[0]): Stats(int(r[1]), float(r[2]), r[3]) for r in await cur.fetchall()}
+
+
+@dataclass(frozen=True)
+class Terms:
+    """What BM25 needs to know of one query: the statistics of all indexes searched, taken
+    together, so that the scores of their chunks can be put in one order (6.4)."""
+
+    n_chunks: int
+    avg_len: float
+    df: Mapping[str, int]  # chunks with the lexeme, over all indexes; at least 1
+    own: Mapping[int, Mapping[str, int]]  # the same per index that has statistics
+
+    def df_in(self, index_id: int) -> Mapping[str, int]:
+        """How many candidates each lexeme brings in one index; without statistics of its
+        own, as many as in all others together."""
+        own = self.own.get(index_id)
+        return self.df if own is None else {lx: own.get(lx, 1) for lx in self.df}
+
+
+async def terms(
+    conn: AsyncConnection[Any], known: Mapping[int, Stats], lexemes: sql.Composable
+) -> Terms:
+    """The document frequencies of `lexemes` (text[]) in the indexes `known`."""
+    n = sum(s.n_chunks for s in known.values())
+    length = sum(s.n_chunks * s.avg_len for s in known.values())
+    cur = await conn.execute(
+        sql.SQL(
+            "SELECT l.lexeme, t.index_id, t.df FROM unnest({}) l(lexeme)"
+            " LEFT JOIN lex_term_stats t ON t.lexeme = l.lexeme AND t.index_id = ANY({})"
+        ).format(lexemes, sql.Literal(list(known)))
+    )
+    df: dict[str, int] = {}
+    own: dict[int, dict[str, int]] = {i: {} for i in known}
+    for lexeme, index_id, count in await cur.fetchall():
+        df.setdefault(lexeme, 0)
+        if index_id is not None:
+            df[lexeme] += int(count)
+            own[int(index_id)][lexeme] = min(int(count), known[int(index_id)].n_chunks)
+    return Terms(n, length / n if n else 0.0, {lx: min(max(d, 1), n) for lx, d in df.items()}, own)
 
 
 async def refresh(conn: AsyncConnection[Any], index_id: int, timeout_s: int) -> bool:

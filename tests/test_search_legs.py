@@ -90,9 +90,7 @@ def embedders() -> dict[str, Any]:
 def config_overrides() -> dict[str, Any]:
     return {
         "models": {"endpoints": {"gw": {"base_url": "http://unused"}}, "embedding": {"bow": MODEL}},
-        "index": {
-            "defaults": {"embedding": "bow", "normaliser": "physics", "lexicon": "physics@latest"}
-        },
+        "index": {"embedding": "bow", "normaliser": "physics", "lexicon": "physics@1"},
     }
 
 
@@ -313,9 +311,7 @@ def test_vector_leg_after_a_rebuild(client: TestClient, corpus: str) -> None:
 
 EXACT_OFF: dict[str, Any] = {
     "models": {"endpoints": {"gw": {"base_url": "http://unused"}}, "embedding": {"bow": MODEL}},
-    "index": {
-        "defaults": {"embedding": "bow", "normaliser": "physics", "lexicon": "physics@latest"}
-    },
+    "index": {"embedding": "bow", "normaliser": "physics", "lexicon": "physics@1"},
     "search": {"vec": {"exact_max": 0}},  # HNSW with the iterative scan even with a filter
 }
 

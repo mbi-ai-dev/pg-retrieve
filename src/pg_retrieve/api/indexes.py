@@ -10,13 +10,14 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Query
 from psycopg import AsyncConnection
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from pg_retrieve.api.deps import CallerDep, ConnDep, ServiceDep
 from pg_retrieve.api.errors import ApiError, not_found
 from pg_retrieve.api.routes import require
 from pg_retrieve.auth import store as auth_store
 from pg_retrieve.auth.model import Role
+from pg_retrieve.config import SERVICE_SETTINGS
 from pg_retrieve.documents import store as doc_store
 from pg_retrieve.documents.store import DocumentError
 from pg_retrieve.embedding import paused_s
@@ -45,6 +46,7 @@ async def get_index(name: str, who: CallerDep, conn: ConnDep, svc: ServiceDep) -
     embedder = svc.embedders.get(found.embed_model) if found.embed_model else None
     return {
         **found.out(),
+        "outdated": await index_store.outdated_now(conn, found, svc.config),
         **await index_store.counts(conn, found.id),
         "lex_stats": _stats_out(await stats.get(conn, found.id)),
         "embedding_paused_s": round(paused_s(embedder), 1) if embedder else 0.0,
@@ -61,11 +63,19 @@ async def _index(conn: AsyncConnection[Any], collection_id: int) -> index_store.
 class RebuildRequest(Body):
     chunker: str | None = None
     chunker_options: dict[str, Any] | None = None
-    embedding: str | None = None
-    normaliser: str | None = None
-    lexicon: str | None = None
-    lexical_backend: Literal["auto", "tsvector", "pg_textsearch"] | None = None
+    vectors: bool | None = None
     fill: Literal["server", "none"] = "server"
+
+    @model_validator(mode="before")
+    @classmethod
+    def _moved(cls, data: Any) -> Any:
+        moved = [n for n in SERVICE_SETTINGS if isinstance(data, dict) and n in data]
+        if moved:
+            raise ValueError(
+                "set for the whole service by the configuration, not per collection: "
+                + ", ".join(f"{n} (index.{n})" for n in moved)
+            )
+        return data
 
 
 @router.post("/collections/{name:path}/index:rebuild")
@@ -79,11 +89,8 @@ async def rebuild_index(
     """Change the settings and recompute what depends on them (3.5)."""
     coll, _ = await require(svc, conn, who, name, Role.ADMIN, "index.rebuild")
     body = body or RebuildRequest()
-    # omitted fields keep their value; null is a value for `embedding` and `lexicon` only
-    given = body.model_dump(include=set(index_store.FIELDS), exclude_unset=True)
-    for key in ("chunker", "normaliser", "lexical_backend", "chunker_options"):
-        if key in given and given[key] is None:
-            del given[key]
+    # omitted fields keep their value, and so does null
+    given = body.model_dump(include=set(index_store.FIELDS), exclude_none=True)
     try:
         done = await rebuild.rebuild(
             conn, svc.config, coll.id, given, server_fill=body.fill == "server"

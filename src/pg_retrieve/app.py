@@ -113,6 +113,7 @@ def create_app(
             added = await registry.register_builtins(conn)
         if added:
             log.info("built-ins registered", extra={"registered": added})
+        await _check_indexes(pool, config)
         vectors = QueryVectors(config.search.cache.query_embeddings)
         caches = config.search.cache
         app.state.service = Service(
@@ -255,6 +256,20 @@ async def _ready_checks(svc: Service) -> dict[str, str]:
     return {"database": "ok", "migrations": "ok" if current else "behind"}
 
 
+async def _check_indexes(pool: AsyncConnectionPool, config: Config) -> None:
+    """Warn of service settings no index can be made with, and of indexes made with others
+    (3.3). Neither stops the service: a lexicon is uploaded through it, and an outdated
+    index is rebuilt through it."""
+    async with pool.connection() as conn:
+        try:
+            await index_store.check_settings(conn, config)
+        except index_store.IndexingError as exc:
+            log.warning("index settings cannot be used", extra={"problems": exc.detail["problems"]})
+        found = await index_store.all_outdated(conn, config)
+    if found:
+        log.warning("outdated indexes: rebuild them", extra={"collections": found})
+
+
 async def _check_models(models: Mapping[str, Embedder]) -> None:
     """The start-up checks of 14.3, in the background; failures only degrade."""
     for name, e in models.items():
@@ -291,7 +306,7 @@ def _models_state(svc: Service) -> dict[str, Any]:
 
 def _info(config: Config) -> dict[str, Any]:
     sections = config.results_sections()
-    emb = config.index.defaults.embedding
+    emb = config.index.embedding
     model = config.models.embedding.get(emb) if emb else None
     search = config.search
     return {
@@ -312,7 +327,7 @@ def _info(config: Config) -> dict[str, Any]:
             "expand": search.expand.model if search.expand.enabled else None,
             "rerank": search.rerank.model if search.rerank.enabled else None,
         },
-        "lexical_backend": config.index.defaults.lexical_backend,
+        "lexical_backend": config.index.lexical_backend,
         "telemetry": {"capture_content": config.telemetry.capture_content},
         "config": sections,
     }

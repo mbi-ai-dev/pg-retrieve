@@ -10,7 +10,7 @@ from concurrent.futures import TimeoutError as NotYet
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
-from helpers import Cli, h, rebuild
+from helpers import Cli, configure, h, rebuild
 from test_indexes_api import (  # noqa: F401
     BASE,
     COLL,
@@ -38,7 +38,7 @@ from pg_retrieve.indexes import rebuild as rebuild_mod
 
 pytestmark = pytest.mark.db
 
-PHYSICS = {"normaliser": "physics", "lexicon": "physics@latest"}
+PHYSICS = {"normaliser": "physics", "lexicon": "physics@1"}
 
 
 def search(client: TestClient, token: str, query: str, mode: str) -> list[str]:
@@ -74,7 +74,7 @@ def test_nothing_to_change(
 ) -> None:  # fmt: skip
     before = chunks(db, "rb")
     fake.inputs.clear()
-    for settings in ({}, {"embedding": "fake"}, {"lexical_backend": "auto", "fill": "none"}):
+    for settings in ({}, {"vectors": True}, {"chunker": "markdown", "fill": "none"}):
         got = rebuild(client, filled, COLL, **settings)
         assert (got["changed"], got["removed"], got["affected_documents"]) == (False, [], 0)
         assert (got["queued"], got["states"]["ready"]) == (0, 2)
@@ -127,7 +127,6 @@ def test_another_normaliser_keeps_the_vectors(
     assert vector_count(db) == vectors
     assert [r["chunk_id"] for r in chunks(db, "rb")] == [r["chunk_id"] for r in before]
     assert client.get(f"{BASE}/index", headers=h(filled)).json()["states"]["ready"] == 2
-    # the exact lexicon version stays when it is not named, and may be dropped
     assert rebuild(client, filled, COLL)["changed"] is False
     got = rebuild(client, filled, COLL, normaliser="none", lexicon=None)
     assert (got["normaliser"], got["lexicon"]) == ("none", None)
@@ -291,10 +290,11 @@ def test_writes_and_deletions_wait_for_a_rebuild(
 
 
 def hybrid(client: TestClient, token: str) -> tuple[list[str], list[str]]:
+    """The documents the lexical leg found, and what the response says of the vectors."""
     r = client.post("/search", json={"query": "quarks"}, headers=h(token))
     assert r.status_code == 200, r.text
     lexical = [x["doc_id"] for x in r.json()["hits"] if x["scores"]["lex"] is not None]
-    return lexical, r.json()["notes"]
+    return lexical, [*r.json()["notes"], *r.json()["vector_unavailable"].values()]
 
 
 @pytest.mark.parametrize("settings", [{"embedding": "worker"}, {"chunker_options": {}}])
@@ -314,14 +314,19 @@ def test_searches_go_on_while_a_rebuild_replaces_the_vectors(
         async with svc.pool.connection() as conn:
             cur = await conn.execute("SELECT collection_id FROM indexes")
             (coll,) = await cur.fetchone()
-            await rebuild_mod.rebuild(conn, svc.config, coll, settings)
+            if "embedding" in settings:
+                configure(client, **settings)
+            given = {k: v for k, v in settings.items() if k != "embedding"}
+            await rebuild_mod.rebuild(conn, svc.config, coll, given)
             seen.append(await asyncio.to_thread(hybrid, client, filled))
 
     assert client.portal is not None
     client.portal.call(change)
     ((lexical, notes),) = seen
     assert lexical == ["small"]
-    assert any("rebuilt during the search" in n for n in notes)
+    # with a new model the old vectors are left out from the start
+    want = "index is outdated" if "embedding" in settings else "rebuilt during the search"
+    assert any(want in n for n in notes)
 
 
 def test_the_vector_leg_survives_a_dropped_table(
@@ -339,11 +344,11 @@ def test_the_rebuild_is_audited(
 ) -> None:  # fmt: skip
     db.execute("DELETE FROM audit")
     rebuild(client, filled, COLL)  # nothing changed, nothing recorded
-    rebuild(client, filled, COLL, embedding=None)
+    rebuild(client, filled, COLL, vectors=False)
     cur = db.execute("SELECT collection, detail FROM audit WHERE action = 'index.rebuild'")
     ((name, detail),) = cur.fetchall()
     assert name == COLL
-    assert detail == {"settings": ["embedding"], "removed": ["vectors"], "fill": "server"}
+    assert detail == {"settings": ["vectors"], "removed": ["vectors"], "fill": "server"}
 
 
 def test_a_stopping_service_gives_the_row_back(
