@@ -1,3 +1,21 @@
+## v0.8.0 (2027-01-01)
+
+### BREAKING CHANGE
+
+- `index.defaults.embedding`, `.normaliser`, `.lexicon` and
+`.lexical_backend` are now `index.*`, and the lexicon names an exact version;
+the service refuses to start with the old keys. `index:rebuild` takes `vectors`
+instead of these four fields. Collections have no lexicons of their own. The
+ranks of `explain` no longer name a collection.
+
+### Feat
+
+- rank several collections together
+
+### Fix
+
+- start with opentelemetry-sdk 1.46, which has no LoggingHandler
+
 ## v0.7.1 (2027-01-01)
 
 ### Fix
