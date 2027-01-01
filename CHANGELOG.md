@@ -1,3 +1,10 @@
+## v0.7.1 (2027-01-01)
+
+### Fix
+
+- pause indexing after HTTP 429 instead of using up attempts
+- accept section numbers sent as numbers
+
 ## v0.7.0 (2026-12-31)
 
 ### Feat
