@@ -12,14 +12,16 @@ import json
 import logging
 import os
 import sys
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
 from opentelemetry import metrics, trace
-from opentelemetry.sdk._logs import LoggerProvider, LoggingHandler
-from opentelemetry.sdk._logs.export import BatchLogRecordProcessor
+from opentelemetry.logs import SeverityNumber
+from opentelemetry.sdk.logs import LoggerProvider
+from opentelemetry.sdk.logs.export import BatchLogRecordProcessor
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import MetricReader, PeriodicExportingMetricReader
 from opentelemetry.sdk.resources import Resource
@@ -100,7 +102,7 @@ def setup_telemetry(
     logger_provider = None
     exporting["logs"] = exporting["logs"] and config.telemetry.logs
     if exporting["logs"]:
-        from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
+        from opentelemetry.exporter.otlp.proto.http.log_exporter import OTLPLogExporter
 
         logger_provider = LoggerProvider(resource=resource)
         logger_provider.add_log_record_processor(BatchLogRecordProcessor(OTLPLogExporter()))
@@ -148,6 +150,51 @@ class TextFormatter(logging.Formatter):
         return f"{record.levelname:<7} {record.name}: {record.getMessage()}{trace_part}"
 
 
+_SEVERITIES = (
+    (logging.CRITICAL, SeverityNumber.FATAL, "FATAL"),
+    (logging.ERROR, SeverityNumber.ERROR, "ERROR"),
+    (logging.WARNING, SeverityNumber.WARN, "WARN"),
+    (logging.INFO, SeverityNumber.INFO, "INFO"),
+)
+
+
+class OtlpHandler(logging.Handler):
+    """Passes log records to an OpenTelemetry logger provider.
+
+    The SDK has no such handler since 1.46. The SDK adds the ids of the current span.
+    """
+
+    def __init__(self, provider: LoggerProvider) -> None:
+        super().__init__()
+        self._provider = provider
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            number, text = next(
+                ((n, t) for level, n, t in _SEVERITIES if record.levelno >= level),
+                (SeverityNumber.DEBUG, "DEBUG"),
+            )
+            attributes: dict[str, Any] = {
+                key: value
+                for key, value in vars(record).items()
+                if key not in _STANDARD and not key.startswith("_") and value is not None
+            }
+            attributes["code.file.path"] = record.pathname
+            attributes["code.function.name"] = record.funcName
+            attributes["code.line.number"] = record.lineno
+            self._provider.get_logger(record.name).emit(
+                timestamp=int(record.created * 1e9),
+                observed_timestamp=time.time_ns(),
+                severity_number=number,
+                severity_text=text,
+                body=record.getMessage(),
+                attributes=attributes,
+                exception=record.exc_info[1] if record.exc_info else None,
+            )
+        except Exception:
+            self.handleError(record)
+
+
 class _StdoutHandler(logging.StreamHandler):  # type: ignore[type-arg]
     """Writes to whatever sys.stdout is at the time, not when the handler was made."""
 
@@ -170,7 +217,7 @@ def setup_logging(config: Config, telemetry: Telemetry | None = None) -> None:
     stream.setFormatter(JsonFormatter() if config.server.log_format == "json" else TextFormatter())
     handlers: list[logging.Handler] = [stream]
     if telemetry is not None and telemetry.logger_provider is not None:
-        handlers.append(LoggingHandler(logger_provider=telemetry.logger_provider))
+        handlers.append(OtlpHandler(telemetry.logger_provider))
     for handler in handlers:
         handler._pg_retrieve = True  # type: ignore[attr-defined]
         root.addHandler(handler)
