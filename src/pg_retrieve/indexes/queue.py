@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -18,7 +18,13 @@ from psycopg import AsyncConnection, sql
 from psycopg_pool import AsyncConnectionPool
 
 from pg_retrieve.config import BackgroundConfig, Config
-from pg_retrieve.embedding import Embedder, EmbeddingError, PermanentEmbeddingError
+from pg_retrieve.embedding import (
+    Embedder,
+    EmbeddingError,
+    PermanentEmbeddingError,
+    RateLimitedError,
+    paused_s,
+)
 from pg_retrieve.embedding.documents import embed_documents
 from pg_retrieve.embedding.inputs import embedding_input
 from pg_retrieve.embedding.turns import Pace, background
@@ -55,11 +61,18 @@ class Paces:
         return self.paces[name]
 
 
-async def claim(conn: AsyncConnection[Any], lease_s: int) -> Claim | None:
+async def claim(
+    conn: AsyncConnection[Any], lease_s: int, paused: Sequence[str] = ()
+) -> Claim | None:
+    """The next row. Of indexes whose model is in `paused` only a `pending` one, which has
+    work that needs no model: chunks or lexical data."""
     cur = await conn.execute(
         "SELECT document_id, index_id FROM document_index_state"
         " WHERE queued AND (lease_until IS NULL OR lease_until < now())"
-        " ORDER BY updated_at FOR UPDATE SKIP LOCKED LIMIT 1"
+        " AND (state = 'pending' OR NOT EXISTS (SELECT 1 FROM indexes i"
+        " WHERE i.id = index_id AND i.embed_model = ANY(%s::text[])))"
+        " ORDER BY updated_at FOR UPDATE SKIP LOCKED LIMIT 1",
+        (list(paused),),
     )
     row = await cur.fetchone()
     if row is None:
@@ -80,12 +93,17 @@ async def work_once(
     paces: Paces | None = None,
 ) -> bool:
     """Claim and process one row; False when there was nothing to do."""
+    paused = [name for name, e in embedders.items() if paused_s(e)]
     async with pool.connection() as conn:
-        c = await claim(conn, config.ingest.lease_s)
+        c = await claim(conn, config.ingest.lease_s, paused)
     if c is None:
         return False
     try:
         await process(pool, config, embedders, c, stop, paces or Paces(config))
+    except RateLimitedError:  # says nothing about the document: no attempt is used (10.3)
+        async with pool.connection() as conn:
+            if await _still_ours(conn, c):
+                await _lease(conn, c, None)
     except Exception as exc:
         await _failed(pool, config, c, exc)
     return True
@@ -135,7 +153,7 @@ async def process(
         with background() as job:  # gives way to searches (14.3)
             try:
                 embedded = await embed_documents(embedder, texts)
-            except PermanentEmbeddingError:
+            except (PermanentEmbeddingError, RateLimitedError):
                 raise
             except EmbeddingError:
                 pace.slower(len(texts))
@@ -209,17 +227,22 @@ async def _done(conn: AsyncConnection[Any], c: Claim) -> None:
     )
 
 
+async def _still_ours(conn: AsyncConnection[Any], c: Claim) -> bool:
+    """False when a write or a rebuild has reset the row since the work began."""
+    doc = await fill.lock_document(conn, c.document_id, share=True)
+    index = await by_id(conn, c.index_id, "share")
+    if doc is None or c.version not in (None, doc.version):
+        return False
+    return index is not None and c.revision in (None, index.revision)
+
+
 async def _failed(pool: AsyncConnectionPool, config: Config, c: Claim, exc: Exception) -> None:
     """Retry later with a doubling delay, or give up with `failed` (10.3)."""
     message = f"{type(exc).__name__}: {exc}"[:1000]
     give_up = config.ingest.max_attempts if isinstance(exc, PermanentEmbeddingError) else None
     async with pool.connection() as conn:
-        doc = await fill.lock_document(conn, c.document_id, share=True)
-        index = await by_id(conn, c.index_id, "share")
-        if doc is None or c.version not in (None, doc.version):
-            return  # a write has reset the row since
-        if index is None or c.revision not in (None, index.revision):
-            return  # a rebuild has reset the row since
+        if not await _still_ours(conn, c):
+            return
         await conn.execute(
             "UPDATE document_index_state SET attempts = coalesce(%s, attempts + 1),"
             " error = %s, updated_at = now(),"

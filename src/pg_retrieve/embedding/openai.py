@@ -7,6 +7,7 @@ client adds no prefixes; callers do (CLAUDE.md "Task prompts").
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 import time
 from collections.abc import Iterator, Sequence
@@ -18,8 +19,16 @@ from opentelemetry import propagate, trace
 from opentelemetry.trace import Span, SpanKind, Status, StatusCode
 
 from pg_retrieve.config import EmbeddingModel, EndpointConfig
-from pg_retrieve.embedding.errors import EmbeddingError, InputTooLongError, PermanentEmbeddingError
+from pg_retrieve.embedding.backoff import Backoff, retry_after
+from pg_retrieve.embedding.errors import (
+    EmbeddingError,
+    InputTooLongError,
+    PermanentEmbeddingError,
+    RateLimitedError,
+)
 from pg_retrieve.embedding.turns import Turns, current_job
+
+log = logging.getLogger("pg_retrieve.embedding")
 
 CHECK_TEXT = "pg-retrieve start-up check"
 USER_AGENT = "pg-retrieve"
@@ -80,17 +89,27 @@ class Endpoint:
                 span.set_status(Status(StatusCode.ERROR))
                 raise
 
-    async def post(self, path: str, body: dict[str, Any]) -> Any:
-        return await self._send("POST", path, body)
+    async def post(self, path: str, body: dict[str, Any], backoff: Backoff | None = None) -> Any:
+        """`backoff` is told of refusals, and holds back the queue's calls (14.3)."""
+        return await self._send("POST", path, body, backoff)
 
     async def get(self, path: str) -> Any:
         return await self._send("GET", path, None)
 
-    async def _send(self, method: str, path: str, body: dict[str, Any] | None) -> Any:
+    async def _send(
+        self,
+        method: str,
+        path: str,
+        body: dict[str, Any] | None,
+        backoff: Backoff | None = None,
+    ) -> Any:
         headers: dict[str, str] = {}
         propagate.inject(headers)  # the model span's trace context (15.2)
         job = current_job()
         async with self.turns.take(job), self.limit:
+            # only now: a call before this one may have been refused while it waited
+            if job is not None and backoff is not None and backoff.remaining():
+                raise RateLimitedError(f"{self.name}: paused after HTTP 429")
             start = time.monotonic()
             try:
                 r = await self.client.request(method, path, json=body, headers=headers)
@@ -101,7 +120,22 @@ class Endpoint:
             finally:
                 if job is not None:
                     job.took(time.monotonic() - start)
-        if r.status_code == 429 or r.status_code >= 500:
+        if r.status_code == 429:
+            if backoff is not None and backoff.refused(
+                start, retry_after(r.headers.get("Retry-After"))
+            ):
+                log.warning(
+                    "the endpoint refused a call with HTTP 429; indexing pauses",
+                    extra={
+                        "endpoint": self.name,
+                        "pause_s": round(backoff.remaining(), 1),
+                        "refusals": backoff.refusals,
+                    },
+                )
+            raise RateLimitedError(f"{self.name}: HTTP 429")
+        if job is not None and backoff is not None and r.status_code < 400:
+            backoff.accepted(start)
+        if r.status_code >= 500:
             raise EmbeddingError(f"{self.name}: HTTP {r.status_code}")
         if r.status_code >= 400:
             # the request itself is wrong (unknown model, input too long): no retry helps
@@ -138,6 +172,8 @@ class OpenAIEmbedder:
         self.max_input_tokens = spec.max_input_tokens
         self.document_prefix = spec.document_prefix
         self.query_prefix = spec.query_prefix
+        cfg = endpoint.turns.cfg
+        self.backoff = Backoff(cfg.pause_ms / 1000, cfg.pause_max_ms / 1000)
         self.available = True
         self.status = "unchecked"
 
@@ -149,6 +185,7 @@ class OpenAIEmbedder:
             out = await self.endpoint.post(
                 "embeddings",
                 {"model": self.spec.model, "input": list(texts), "encoding_format": "float"},
+                self.backoff,
             )
             record_usage(span, out)
             return self._vectors(out, texts)

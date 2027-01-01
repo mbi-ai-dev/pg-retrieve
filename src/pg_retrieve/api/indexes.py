@@ -19,6 +19,7 @@ from pg_retrieve.auth import store as auth_store
 from pg_retrieve.auth.model import Role
 from pg_retrieve.documents import store as doc_store
 from pg_retrieve.documents.store import DocumentError
+from pg_retrieve.embedding import paused_s
 from pg_retrieve.embedding.errors import EmbeddingError
 from pg_retrieve.indexes import fill, rebuild, stats
 from pg_retrieve.indexes import store as index_store
@@ -41,10 +42,12 @@ def _error(exc: IndexingError) -> ApiError:
 async def get_index(name: str, who: CallerDep, conn: ConnDep, svc: ServiceDep) -> dict[str, Any]:
     coll, _ = await require(svc, conn, who, name, Role.READ, "index.get")
     found = await _index(conn, coll.id)
+    embedder = svc.embedders.get(found.embed_model) if found.embed_model else None
     return {
         **found.out(),
         **await index_store.counts(conn, found.id),
         "lex_stats": _stats_out(await stats.get(conn, found.id)),
+        "embedding_paused_s": round(paused_s(embedder), 1) if embedder else 0.0,
     }
 
 

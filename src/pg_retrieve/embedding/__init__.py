@@ -12,7 +12,12 @@ from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Protocol
 
 from pg_retrieve.config import Config, read_secret
-from pg_retrieve.embedding.errors import EmbeddingError, InputTooLongError, PermanentEmbeddingError
+from pg_retrieve.embedding.errors import (
+    EmbeddingError,
+    InputTooLongError,
+    PermanentEmbeddingError,
+    RateLimitedError,
+)
 
 if TYPE_CHECKING:
     from pg_retrieve.embedding.openai import Endpoint
@@ -65,6 +70,12 @@ def endpoint(
     return endpoints[name]
 
 
+def paused_s(embedder: Embedder) -> float:
+    """Seconds until the queue may call the model again after a 429; 0 without a pause."""
+    backoff = getattr(embedder, "backoff", None)
+    return backoff.remaining() if backoff is not None else 0.0
+
+
 async def close(embedders: Mapping[str, Embedder]) -> None:
     """Close the HTTP clients of built embedders, each endpoint once."""
     seen = set()
@@ -85,8 +96,10 @@ __all__ = [
     "EmbeddingError",
     "InputTooLongError",
     "PermanentEmbeddingError",
+    "RateLimitedError",
     "build",
     "close",
     "close_endpoints",
     "endpoint",
+    "paused_s",
 ]

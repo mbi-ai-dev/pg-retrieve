@@ -206,6 +206,11 @@ One run each, and chunks of unfinished documents are not counted. At this small 
 worker alone was enough too; the case 0.7.0 is for, a large load with several workers, has
 not been measured.
 
+**The gateway refuses calls at times (seen 2026-12-31).** On another service, with 0.5.1,
+43 embedding calls got HTTP 429 within 3 s; later ones were answered. Which limit was
+reached (calls or tokens per time, per key or per model) is not known, nor whether the
+answer had a `Retry-After`. Since then indexing pauses after a 429 (spec 14.3).
+
 **Batch API (planned, reported 2026-11-30, not verified).** CERN intends to enable the
 gateway's batch interface, the LiteLLM proxy's OpenAI-compatible
 [batches](https://docs.litellm.ai/docs/batches) (`/v1/files`, `/v1/batches`,

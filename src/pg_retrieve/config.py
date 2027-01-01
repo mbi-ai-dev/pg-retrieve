@@ -245,6 +245,8 @@ class BackgroundConfig(Section):
     quiet_ms: int = Field(1000, ge=0)
     max_wait_ms: int = Field(10000, ge=0)
     target_ms: int = Field(1000, ge=1)
+    pause_ms: int = Field(10000, ge=1)  # after a 429, doubled while they go on
+    pause_max_ms: int = Field(300000, ge=1)
 
 
 class EndpointConfig(Section):
