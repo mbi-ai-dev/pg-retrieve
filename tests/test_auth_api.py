@@ -71,6 +71,43 @@ def test_token_lifecycle_over_http(client: TestClient, run_cli: Cli) -> None:
     assert client.get("/me", headers=h(new["token"])).status_code == 401
 
 
+def test_operators_list_and_revoke_tokens(
+    client: TestClient, run_cli: Cli,
+    conn: psycopg.Connection, schema: str,
+) -> None:  # fmt: skip
+    ann = token_for(run_cli, "ann", "--ceiling", "read", "--pattern", "x/*")
+    bob = token_for(run_cli, "bob")
+
+    def table(*args: str) -> dict[str, list[str]]:
+        head, *rows = [line.split("\t") for line in run_cli("token", "list", *args).splitlines()]
+        assert head[:4] == ["id", "state", "principal", "label"]
+        assert all(len(row) == len(head) for row in rows)
+        return {row[2]: row for row in rows}
+
+    both = table()
+    assert both["ann"][1:6] == ["active", "ann", "test", "read", "x/*"]
+    assert both["bob"][4:6] == ["-", "-"]
+    assert ann not in run_cli("token", "list")
+    assert set(table("bob")) == {"bob"}
+
+    assert run_cli("token", "revoke", both["ann"][0]) == f"token {both['ann'][0]} of ann revoked"
+    assert client.get("/me", headers=h(ann)).status_code == 401
+    assert client.get("/me", headers=h(bob)).status_code == 200
+    assert table()["ann"][1] == "revoked"
+    for token_id in (both["ann"][0], "999999"):  # again, or unknown: an error, not silence
+        with pytest.raises(AssertionError, match="no token"):
+            run_cli("token", "revoke", token_id)
+    audit = conn.execute(
+        sql.SQL("SELECT object_id FROM {}.audit WHERE action = 'token.revoke'").format(
+            sql.Identifier(schema)
+        )
+    ).fetchall()
+    assert audit == [(both["ann"][0],)]
+
+    run_cli("principal", "disable", "bob")
+    assert table()["bob"][1] == "disabled"
+
+
 def test_restricted_token_cannot_mint_tokens(client: TestClient, run_cli: Cli) -> None:
     agent = token_for(run_cli, "ann", "--ceiling", "read")
     r = client.post("/me/tokens", json={"label": "escalate"}, headers=h(agent))

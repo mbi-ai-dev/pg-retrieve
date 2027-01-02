@@ -38,8 +38,13 @@ def add_parser(sub: Any) -> None:
     p.add_argument("--name", help="display name")
     p.add_argument("--email")
 
-    t = cmd.add_parser("token", help="create a token for a principal; prints it once")
-    t.add_argument("action", choices=["create"])
+    token = cmd.add_parser("token", help="create, list or revoke tokens")
+    actions = token.add_subparsers(dest="action", required=True)
+    ls = actions.add_parser("list", help="list tokens, without their secrets")
+    ls.add_argument("subject", nargs="?", help="only of this principal")
+    rt = actions.add_parser("revoke", help="revoke a token by id, at once and for good")
+    rt.add_argument("token_id", type=int)
+    t = actions.add_parser("create", help="create a token for a principal; prints it once")
     t.add_argument("subject")
     t.add_argument("--label", required=True)
     t.add_argument("--days", type=int, help="expiry in days (default auth.token_default_days)")
@@ -107,6 +112,15 @@ async def _dispatch(conn: AsyncConnection[Any], args: argparse.Namespace, config
             await store.set_disabled(conn, args.subject, args.action == "disable")
             await _audit(conn, f"principal.{args.action}", args.subject)
             return f"principal {args.subject} {args.action}d"
+        case "token" if args.action == "list":
+            owner = await store.principal_id(conn, args.subject) if args.subject else None
+            return _token_table(await store.list_all_tokens(conn, owner))
+        case "token" if args.action == "revoke":
+            subject = await store.revoke_any_token(conn, args.token_id)
+            if subject is None:
+                raise store.AuthError(f"no token {args.token_id}, or it is already revoked")
+            await _audit(conn, "token.revoke", str(args.token_id))
+            return f"token {args.token_id} of {subject} revoked"
         case "token":
             if args.pattern is not None and not valid_pattern(args.pattern):
                 raise ValueError("a pattern is a collection name or a prefix followed by /*")
@@ -148,6 +162,27 @@ async def _dispatch(conn: AsyncConnection[Any], args: argparse.Namespace, config
                 f"{g.id}\t{g.subject_kind}\t{g.subject}\t{g.pattern}\t{g.role}" for g in rows
             )
     raise ValueError(f"unknown command {args.auth_command}")
+
+
+def _token_table(rows: list[dict[str, Any]]) -> str:
+    """Tab-separated, with a header: nine columns are too many to guess."""
+    lines = [
+        ["id", "state", "principal", "label", "ceiling", "pattern", "created", "expires", "used"]
+    ]
+    for r in rows:
+        dates = [r["created_at"], r["expires_at"], r["last_used_at"]]
+        lines.append(
+            [
+                str(r["id"]),
+                r["state"],
+                r["subject"],
+                " ".join(r["label"].split()) + (" (full text)" if r["full_text"] else ""),
+                r["role_ceiling"] or "-",
+                r["collection_pattern"] or "-",
+                *(f"{d:%Y-%m-%d}" if d else "-" for d in dates),
+            ]
+        )
+    return "\n".join("\t".join(line) for line in lines)
 
 
 async def _audit(
