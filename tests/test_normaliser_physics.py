@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -22,10 +23,69 @@ def norm() -> Physics:
     return Physics(LEXICON)
 
 
+# where code version 2 says more than the original, on purpose (2.8)
+BEYOND = {
+    "$\\bar{B}^0$": "b0 bbar",
+    "$$\\sigma_{hA}=1$h$or$\\tau$$\n\nthe calorimeter text\n\n$$\\Gamma_Z=2$$": (
+        "sigmaha 1 tau or the calorimeter text gammaz 2"
+    ),
+    "$$\\Gamma_{b\\bar b}/\\Gamma_{had} = R_b$$": "gammab gammahad rb bbar",
+}
+
+
 @pytest.mark.parametrize(("text", "expected"), PARITY)
 def test_parity_with_searchnorm_mjs(norm: Physics, text: str, expected: str) -> None:
     """Outputs of the original `normalizeDocument`, generated with Node (fixture)."""
-    assert norm.normalize(text) == expected
+    if text in BEYOND:
+        assert sorted(norm.normalize(text).split()) == sorted(BEYOND[text].split())
+    else:
+        assert norm.normalize(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "found"),
+    [
+        ("$\\mathrm{CaWO_4}$", "cawo4"),  # an upright name with scripts
+        ("$ggHH$", "gghh"),
+        ("$W\\text{+jets}$", "jets"),
+        ("$\\langle\\rm SNR\\rangle$", "snr"),
+        ("$\\mathrm{NaI(Tl)}$", "nai"),
+        ("$\\tilde{\\chi}^0_1$", "chi01"),
+        ("$α_s$", "alphasx"),  # a Greek letter inside a formula
+    ],
+)
+def test_formulas_lose_no_name(norm: Physics, text: str, found: str) -> None:
+    assert found in norm.normalize(text).split()
+
+
+def test_what_is_no_isotope(norm: Physics) -> None:
+    assert "12b" not in norm.normalize("$^{12}$B. Author").lower().split()
+    assert "2h" not in norm.normalize("$m^{2}H$").split()
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["{" * 3000, r"\mathrm{a_{" * 600, r"\bar{" * 1000, "^{" * 2000, "a " * 3000, "Al2O3" * 1000],
+    ids=["braces", "fonts", "bars", "scripts", "letters", "compounds"],
+)
+def test_odd_formulas_take_no_time(norm: Physics, text: str) -> None:
+    start = time.perf_counter()
+    norm.normalize(f"$${text}$$")
+    assert time.perf_counter() - start < 2
+
+
+def test_no_marks_are_left(norm: Physics) -> None:
+    marks = "\ue000\ue001\ue002\ue003"
+    out = norm.normalize(f"${marks}x \\mathrm{{CaWO_4}} J/\\psi$ {marks}")
+    assert not set(out) & set(marks)
+
+
+def test_aliases_in_formulas() -> None:
+    norm = Physics({**LEXICON, "aliases": {"jpsi": ["J/\\psi"], "rk": ["R(K)"]}})
+    for text in ("$J/\\psi$", "$\\mathrm{J}/\\psi\\,K^+$", "$B\\to J / \\psi K$", "J/\\psi"):
+        assert "jpsi" in norm.split(text)[1], text
+    assert norm.split("$R ( K )$")[1] == ["rk"]
+    assert "jpsi" not in norm.split("$XJ/\\psi$")[1]  # not inside another name
 
 
 def test_the_shipped_cases_pass(norm: Physics) -> None:
@@ -34,8 +94,8 @@ def test_the_shipped_cases_pass(norm: Physics) -> None:
 
 def test_version_follows_the_lexicon() -> None:
     a, b = Physics(LEXICON), Physics({**LEXICON, "units": ["GeV"]})
-    assert a.version.startswith("physics-1-")
-    assert len(a.version) == len("physics-1-") + 12
+    assert a.version.startswith("physics-2-")
+    assert len(a.version) == len("physics-2-") + 12
     assert a.version != b.version
     assert Physics(json.loads(json.dumps(LEXICON))).version == a.version
 

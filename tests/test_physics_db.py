@@ -37,7 +37,7 @@ def test_the_shipped_cases_pass_in_the_database(client: TestClient, root: str) -
     assert body["failures"] == []
     assert body["passed"]
     assert body["lexicon"] == "physics@1"
-    assert body["normaliser_version"].startswith("physics-1-")
+    assert body["normaliser_version"].startswith("physics-2-")
 
 
 def test_check_reports_failures_and_needs_admin(

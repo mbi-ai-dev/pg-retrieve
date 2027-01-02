@@ -14,7 +14,24 @@
   ["B0s", "$B^0_s$", "$B_s^0$"],
   ["W±", "$W^{\\pm}$", "$W^\\pm$"],
   ["σhad", "$\\sigma_{\\mathrm{had}}$", "sigma_had", "$\\sigma_{had}$"],
-  ["ΓZ", "Γ_Z", "Gamma_Z", "$\\Gamma_Z$"]
+  ["ΓZ", "Γ_Z", "Gamma_Z", "$\\Gamma_Z$"],
+  ["J/ψ", "J/psi", "$J/\\psi$", "$\\mathrm{J}/\\psi$"],
+  ["0νββ", "$0\\nu\\beta\\beta$"],
+  ["√sNN", "√s_NN", "$\\sqrt{s_{NN}}$", "$\\sqrt{s_{\\mathrm{NN}}}$"],
+  ["Λc", "Λc+", "Lambda_c", "$\\Lambda_c^+$", "$\\Lambda_{\\mathrm{c}}^{+}$"],
+  ["D*", "D*+", "D^{*+}", "$D^{*+}$", "$\\mathrm{D}^{*+}$"],
+  ["D*0", "$D^{*0}$"],
+  ["K0S", "K_S^0", "$K_S^0$", "$K^0_{\\mathrm{S}}$"],
+  ["Z′", "Z'", "$Z^{\\prime}$", "$Z'$"],
+  ["HH", "$HH$", "$H H$", "$\\mathrm{HH}$", "${{\\mathrm{{{H}}}}{\\mathrm{{{H}}}}}$"],
+  ["CP", "$CP$", "$C\\!P$"],
+  ["pp", "$pp$", "${pp}$"],
+  ["dE/dx", "$dE/dx$", "$\\mathrm{d}E/\\mathrm{d}x$", "$\\frac{dE}{dx}$"],
+  ["CaWO4", "CaWO₄", "CaWO_4", "CaWO$_4$", "$\\mathrm{CaWO_4}$", "$\\mathrm{CaWO}_{4}$"],
+  ["Al2O3", "Al$_2$O$_3$", "$\\mathrm{Al_2O_3}$", "$Al_{2}O_{3}$"],
+  ["210Pb", "²¹⁰Pb", "$^{210}$Pb", "$^{210}\\mathrm{Pb}$", "${}^{210}\\text{Pb}$"],
+  ["γγ", "$\\gamma\\gamma$"],
+  ["b quark", "$b$ quark", "$\\mathrm{b}$ quark"]
  ],
  "has": [
   ["$m_{Z}\\ =\\ 91.1875\\ GeV$", ["mz", "91.1875", "gev"]],
@@ -23,7 +40,15 @@
   ["the Z° peak at √s = 91.2 GeV", ["the", "z0", "peak", "sqrtsx", "91.2", "gev"]],
   ["$|V_{cs}|$", ["vcsx"]],
   ["$\\bar{B}^0$", ["bbar"]],
-  ["$$\\sigma_{hA}=1$h$or$\\tau$$\n\nthe calorimeter text\n\n$$\\Gamma_Z=2$$", ["sigmaha", "calorimeter", "text", "gammaz"]]
+  ["$$\\sigma_{hA}=1$h$or$\\tau$$\n\nthe calorimeter text\n\n$$\\Gamma_Z=2$$", ["sigmaha", "calorimeter", "text", "gammaz"]],
+  ["$\\mathrm{e^+e^-}$", ["epem"]],
+  ["$e^−e^+$", ["epem"]],
+  ["$\\Upsilon(1S)$", ["upsilon", "1s"]],
+  ["$\\vec{p}_{\\mathrm{T}}^{\\mathrm{miss}}$", ["ptmissx"]],
+  ["$B_s^0\\bar{B}_s^0$", ["b0sx", "bbar"]],
+  ["B → J/ψK", ["jpsi", "k"]],
+  ["$140\\,\\mathrm{fb^{-1}}$", ["140", "fb"]],
+  ["$H\\to WW$", ["ww"]]
  ],
  "keep": [
   "Kalibrierung des Kalorimeters",
@@ -33,6 +58,8 @@
   "ET and et",
   "valable jusquρa une",
   "line one\nline two\nline three",
-  "$$\nthe calorimeter text between formulas stays\n$$"
+  "$$\nthe calorimeter text between formulas stays\n$$",
+  "a foo_bar_baz name",
+  "J. Smith and A. B. Jones"
  ]
 }
