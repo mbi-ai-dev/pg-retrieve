@@ -1,4 +1,54 @@
 {
+ "aliases": {
+  "0nubb": [
+   "0νββ",
+   "0\\nu\\beta\\beta",
+   "0ν2β",
+   "0\\nu 2\\beta",
+   "ββ0ν",
+   "\\beta\\beta 0\\nu",
+   "0nubb"
+  ],
+  "2nubb": [
+   "2νββ",
+   "2\\nu\\beta\\beta",
+   "2ν2β",
+   "2\\nu 2\\beta",
+   "ββ2ν",
+   "\\beta\\beta 2\\nu",
+   "2nubb"
+  ],
+  "dedx": [
+   "dE/dx"
+  ],
+  "jpsi": [
+   "J/ψ",
+   "J/\\psi",
+   "J/psi"
+  ],
+  "wprime": [
+   "W′",
+   "W'",
+   "W\\prime",
+   "W^\\prime",
+   "W^{\\prime}",
+   "W^{′}",
+   "W^{'}",
+   "W prime",
+   "W-prime"
+  ],
+  "zprime": [
+   "Z′",
+   "Z'",
+   "Z\\prime",
+   "Z^\\prime",
+   "Z^{\\prime}",
+   "Z^{′}",
+   "Z^{'}",
+   "Z prime",
+   "Z-prime"
+  ]
+ },
  "charges": {
   "*": "star",
   "+": "p",
@@ -36,6 +86,7 @@
   "ξ": "xi",
   "π": "pi",
   "ρ": "rho",
+  "ς": "sigma",
   "σ": "sigma",
   "τ": "tau",
   "φ": "phi",
@@ -44,6 +95,7 @@
   "ω": "omega",
   "ϑ": "theta",
   "ϕ": "phi",
+  "ϱ": "rho",
   "ϵ": "epsilon"
  },
  "latex_greek": [
@@ -79,6 +131,8 @@
   "theta",
   "varepsilon",
   "varphi",
+  "varrho",
+  "varsigma",
   "vartheta",
   "xi"
  ],
@@ -133,5 +187,5 @@
   "L",
   "0"
  ],
- "version": "1"
+ "version": "2"
 }

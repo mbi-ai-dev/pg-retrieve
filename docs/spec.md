@@ -686,7 +686,8 @@ lexicon version the index names (2.6); it never reads files.
 Built-ins:
 
 - `none`: identity. The default for a general corpus.
-- `physics`: the port of `searchnorm.mjs`, driven by a lexicon (2.3, 2.6).
+- `physics`: began as the port of `searchnorm.mjs`, driven by a lexicon (2.3, 2.6); what
+  code version 2 does beyond it is in 2.8.
 
 ### 2.3 Lexicon format
 
@@ -730,7 +731,10 @@ can change the vocabulary without code or a redeploy:
   vocabulary. Longer phrases are applied first. A phrase is matched case-insensitively on
   word boundaries, with any run of whitespace between its words. Aliases are applied
   before the other prose rules, and the canonical token is used as written (no `x`
-  suffix is added).
+  suffix is added). Since code version 2 a phrase is also looked for inside formulas, after
+  fonts and layout are gone and without regard to spaces, so a LaTeX spelling is one more
+  phrase: `"jpsi": ["J/ψ", "J/\\psi"]`. Regexes are for text only.
+  A phrase that ends in a Greek letter may be followed by a Latin one (`J/ψK`).
 - A sign after a particle that `charges` does not name is not a charge, and the text stays
   as it is.
 - The `version` field inside the file is informative. The normaliser's `version` is
@@ -751,8 +755,8 @@ are added. If that proves too complex, the fallback is to keep the suffix protec
 verify the cases file against Snowball. Custom PostgreSQL dictionaries are not an option:
 they need files in the server's share directory, which a managed service does not expose.
 
-**Implemented (2026-12-02).** The port produces the original's output character for
-character and records the symbol tokens it emitted; `split` treats a word of the output
+**Implemented (2026-12-02).** The port produced the original's output character for
+character (until code version 2, see 2.8) and records the symbol tokens it emitted; `split` treats a word of the output
 as a symbol when it equals one of them, so a plain word that happens to spell a symbol
 token is indexed as one, which costs nothing. A chunk's tsvector is four parts (12.8):
 the heading line's prose (`english`) and symbols (`simple`) with weight A, the body's
@@ -859,6 +863,43 @@ The response of an upload and a fetch carries `name`, `version`, `hash`, `scope`
   `tsvector` on 2026-12-02; the suffix is kept for compatibility (2.4).
 - The normaliser interface has `split` beside `normalize` (decided 2026-12-02), because
   the two-part index of 2.4 needs to know which tokens are symbols.
+- One `physics` lexicon, shipped with the package, serves all physics deployments for now,
+  the vocabulary of rare-event searches included (decided 2027-01-02). Separate tables per
+  deployment come with the next generation of the wiki.
+
+### 2.8 Code version 2 of `physics` (2027-01-02)
+
+The original dropped what it could not read, and some formulas left no token at all: `$HH$`,
+`$pp$`, `$CP$`, `$dE/dx$`, and every upright name with a script, such as `$\mathrm{CaWO_4}$`
+and `$\mathrm{e^+e^-}$`. Version 2 follows two rules: a formula loses no name, and a symbol
+gives the same token in a formula and in text.
+
+| Written | Token | Rule |
+|---|---|---|
+| `$HH$`, `$C\!P$`, `$1S$` | `hh`, `cp`, `1s` | letters and digits that stand together without scripts are a name, as in text; they are words, not symbols (2.4) |
+| `$b$` quark | `b` | a letter alone in a formula is noise, unless it is the whole formula |
+| `$\mathrm{CaWO_4}$`, `CaWO$_4$`, `$Al_{2}O_{3}$` | `cawo4`, `al2o3` | a compound, as `CaWO4` in text |
+| `$^{210}$Pb`, `$^{210}\mathrm{Pb}$` | `210pb` | an isotope; not a raised number before an initial (`$^{12}$B. Author`) |
+| `$\mathrm{e^+e^-}$`, `$e^-e^+$` | `epem` | the content of a font command is read like the rest |
+| `$\Lambda_c^+$`, `Λc+`, `$D^{*+}$`, `D*+` | `lambdac`, `dstar` | a sign beside a subscript or a star is dropped, as text mostly does; a 0 is kept (`D*0`, `B0s`) |
+| `K_S^0`, `D^{*+}` in text | `k0sx`, `dstar` | two scripts, or a star, also without dollar signs |
+| `$\sqrt{s_{\mathrm{NN}}}$`, `√sNN` | `sqrtsnn` | not `√s` |
+| `$\gamma\gamma$`, `γγ` | `gammagamma` | the same Greek letter twice |
+| `$\bar{B}_s^0$` | `bbar`, `b0sx` | also found without the bar |
+| `$\vec{p}_{\mathrm{T}}$`, `${\it p}_{\rm T}$` | `pt` | braces that only group are ignored |
+
+A Unicode minus in a superscript is a minus; the original read it as a plus. `J/ψ`, `0νββ`,
+`2νββ`, `dE/dx`, `Z′` and `W′` are vocabulary: aliases in the lexicon.
+
+**Known limits.** Letters joined by an operator stay noise (`$b\to u$`, `$E/p$`). `WW` and
+`W+W−` are two terms. Words are not unified with symbols: "neutrinoless double beta decay"
+does not meet `0νββ`, which is the work of the vector leg.
+
+**Updating.** The code version is part of `normaliser_version`, so the release with version 2
+makes every index built with `physics` outdated: its lexical leg finds nothing until
+`index:rebuild`, which recomputes the lexical data only (3.5). The new lexicon registers
+itself as the next version of `physics` at start-up (2.6), and `index.lexicon` has to name
+it. Change the setting with the update, so that one rebuild does both.
 
 ## 3. The index of a collection
 
