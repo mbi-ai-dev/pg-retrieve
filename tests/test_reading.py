@@ -321,6 +321,24 @@ def test_section_sent_as_a_number() -> None:
         reading.selector({"section": True})
 
 
+def test_section_numbers_in_a_list() -> None:
+    text = "# 7 Alignment\n\n## 7.2. Method\n\n### 7.2.2 Internal\n\nText.\n\n# 8 Results\n"
+    tree = outline.build(text, 0)
+
+    def find(*section: str) -> str:
+        want = reading.selector({"section": list(section)}).section
+        assert want is not None
+        return str(reading._find_section(tree, want)["title"])
+
+    assert find("7.2.2") == find("Internal") == "7.2.2 Internal"  # one element, as if alone
+    assert find("7", "7.2") == find("7", "Method") == find("Alignment", "7.2.") == "7.2. Method"
+    with pytest.raises(reading.ReadingError, match=r"one section per call: give 7\.2\.2 or 8"):
+        find("7.2.2", "8")
+    for missing in (("9",), ("7.2.2", "9"), ("8", "Method")):
+        with pytest.raises(reading.ReadingError, match="no section"):
+            find(*missing)
+
+
 @pytest.mark.db
 def test_mcp_reading_tools(client: TestClient, corpus: str) -> None:
     body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
@@ -337,7 +355,8 @@ def test_mcp_reading_tools(client: TestClient, corpus: str) -> None:
         f"{line_of('The result')}\tThe result is 1.5 ps."  # fmt: skip
     assert res["structuredContent"]["text"] == text
     assert tool(client, corpus, "get_document", doc_id="b-life", section=2) == res
-    for bad in (True, 9):
+    assert tool(client, corpus, "get_document", doc_id="b-life", section=["2"]) == res
+    for bad in (True, 9, ["1.1", "2"]):
         assert tool(client, corpus, "get_document", doc_id="b-life", section=bad)["isError"] is True
     sub = tool(client, corpus, "get_document", doc_id="b-life", section=1.1)
     assert "## 1.1 Motivation" in sub["structuredContent"]["text"]

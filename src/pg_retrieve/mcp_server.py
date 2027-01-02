@@ -330,9 +330,10 @@ def build(config: McpConfig) -> MCPServer:
 
     @server.tool(
         description="Read a document's text with line numbers, bounded: give at most one of "
-        'lines ({from, count} or {from, to}), section (a number as text, such as "4.2", or a list '
-        "of heading titles) or pages ({from, to}). A long read is cut at a line; continue with "
-        "the returned `next` selector. Cite the line numbers as shown.",
+        "lines ({from, count} or {from, to}), section (one per call: a number as text, such as "
+        '"4.2", or the path to one heading as a list of titles) or pages ({from, to}). A '
+        "long read is cut at a line; continue with the returned `next` selector. "
+        "Cite the line numbers as shown.",
         annotations=READ_ONLY,
         structured_output=False,
     )

@@ -1326,6 +1326,10 @@ bodies as these tools (11.7).
   Models often send the number as a JSON number (`4.2`, `5`), which is accepted too. As
   JSON does not tell `4.1` from `4.10`, it stands for every section number with that value:
   if the document has both, the read is refused as `invalid` and asks for text.
+  They also put numbers in a list. An element of a path may therefore be a number instead of a
+  title (`["7", "7.2"]`), and a list of one element that is no path is read like the element
+  alone (`["7.2.2"]`). A read returns one section: a list of several numbers that is no path
+  (`["7.2.2", "8.5"]`) is refused as `invalid` and asks for one section per call.
 - **Pages.** `pages` is `{"from": p, "to": q}`. The range is the text from the start of
   page `p` to the start of page `q + 1` (or the end), widened to whole lines. Where a
   boundary falls in an unknown stretch (9.2), the range is widened to include the whole
