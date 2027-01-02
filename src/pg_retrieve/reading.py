@@ -218,8 +218,7 @@ def _find_section(tree: list[dict[str, Any]], want: str | list[str] | float) -> 
         if hit:
             return hit[0]
     elif isinstance(want, str):
-        number = want.rstrip(".")
-        hit = [n for n in nodes if n["number"] and n["number"].rstrip(".") == number]
+        hit = [n for n in nodes if _numbered(n, want)]
         if not hit:
             hit = [n for n in nodes if _same(n, want)]
             if len(hit) > 1:
@@ -230,12 +229,18 @@ def _find_section(tree: list[dict[str, Any]], want: str | list[str] | float) -> 
         level = tree
         node: dict[str, Any] | None = None
         for title in want:
-            node = next((n for n in level if _same(n, title)), None)
+            node = next((n for n in level if _same(n, title) or _numbered(n, title)), None)
             if node is None:
                 break
             level = node["children"]
         if node is not None:
             return node
+        if len(want) == 1:
+            return _find_section(tree, want[0])
+        if all(any(_numbered(n, w) for n in nodes) for w in want):
+            raise ReadingError(
+                422, "invalid", f"one section per call: give {' or '.join(want)} as text"
+            )
     numbers = [n["number"] for n in nodes if n["number"]]
     available = numbers or [n["title"] for n in tree if n["title"]]
     raise ReadingError(404, "no_section", f"no section {want}", available=available)
@@ -247,6 +252,11 @@ def _value(number: str) -> float | None:
         return float(number.rstrip("."))
     except ValueError:  # 4.2.1, A.3
         return None
+
+
+def _numbered(node: Mapping[str, Any], want: str) -> bool:
+    """A section number, with or without its trailing dot."""
+    return bool(node["number"]) and node["number"].rstrip(".") == want.rstrip(".")
 
 
 def _same(node: Mapping[str, Any], want: str) -> bool:
