@@ -1,3 +1,9 @@
+## v0.10.0 (2027-01-02)
+
+### Feat
+
+- keep every name in a formula and let more spellings of a symbol meet
+
 ## v0.9.1 (2027-01-02)
 
 ### Fix
