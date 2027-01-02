@@ -1,3 +1,9 @@
+## v0.9.1 (2027-01-02)
+
+### Fix
+
+- read a section whose number is sent in a list
+
 ## v0.9.0 (2027-01-01)
 
 ### Feat
